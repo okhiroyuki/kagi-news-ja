@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -133,7 +134,13 @@ func (s *server) tryStartRefresh() bool {
 // replacing the former dedicated launchd agent. It runs once on startup as
 // catch-up (idempotent, same as the old agent's RunAtLoad), then every day at
 // 0:30 local time, matching the Kagi News update cadence (around noon UTC).
+// KAGI_NEWS_NO_REFRESH が設定されているときは両方ともスキップする。スモーク
+// 確認（scripts/smoke.sh）やCIで、ネットワークなしに起動だけを検証するため。
 func (s *server) startRefreshScheduler() {
+	if os.Getenv("KAGI_NEWS_NO_REFRESH") != "" {
+		log.Printf("KAGI_NEWS_NO_REFRESH is set; skipping startup and scheduled refresh")
+		return
+	}
 	go func() {
 		s.tryStartRefresh()
 		for {

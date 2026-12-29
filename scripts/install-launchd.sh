@@ -79,3 +79,20 @@ for NAME in server; do
   echo "installed: $PLIST"
 done
 rm -f /tmp/kagi-news-refresh.plist /tmp/kagi-news-server.plist
+
+# 反映確認。launchd 再登録直後は起動完了を待つ必要があるため、リトライ付きで
+# AGENTS.md の反映確認手順（稼働中サーバーの応答とディスクの web/ の比較）を実行する。
+# 失敗時はスクリプト全体を非ゼロで終了させ、反映漏れを見逃さない
+echo "smoke: verifying the running server reflects the new build..."
+SMOKE_OK=""
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  if "$REPO/scripts/smoke.sh" deployed; then
+    SMOKE_OK=1
+    break
+  fi
+  sleep 1
+done
+if [ -z "$SMOKE_OK" ]; then
+  echo "smoke failed after 10 attempts; see $LOGDIR/server.err" >&2
+  exit 1
+fi
