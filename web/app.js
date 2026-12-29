@@ -22,8 +22,9 @@ function topArticles(c, n) {
   return (c.articles || []).slice(0, n);
 }
 
-// [domain#n] 形式の出典マーカーを、そのドメインの n 番目の元記事へのリンクに
-// 置き換えて描画する。解決できるマーカーがなければプレーンテキストのまま出す
+// [domain#n] 形式の出典マーカーを脚注風の番号に置き換えて描画する。
+// 番号は要約内の出現順で振り、上付きリンクのホバーで出典ドメインを表示する。
+// リンク先はそのドメインの n 番目の元記事。解決できなければリンクなしの番号を出す
 const MARKER_RE = /\[([A-Za-z0-9.\-]+)#(\d+)\]/g;
 
 function resolveMarkerLink(articles, domain, n) {
@@ -39,19 +40,30 @@ function resolveMarkerLink(articles, domain, n) {
 
 function appendRichText(el, text, articles) {
   MARKER_RE.lastIndex = 0;
+  const numbers = new Map();
+  let seq = 0;
   let last = 0;
   let m;
   while ((m = MARKER_RE.exec(text)) !== null) {
     if (m.index > last) {
       el.appendChild(document.createTextNode(text.slice(last, m.index)));
     }
+    const key = `${m[1]}#${m[2]}`;
+    if (!numbers.has(key)) {
+      seq++;
+      numbers.set(key, seq);
+    }
+    const sup = document.createElement('sup');
+    sup.className = 'ref';
+    sup.title = m[1];
     const a = document.createElement('a');
-    a.textContent = m[1];
+    a.textContent = numbers.get(key);
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
     const href = resolveMarkerLink(articles, m[1], m[2]);
     if (href) a.href = href;
-    el.appendChild(a);
+    sup.appendChild(a);
+    el.appendChild(sup);
     last = MARKER_RE.lastIndex;
   }
   if (last < text.length) {
@@ -120,7 +132,7 @@ function showDetailAt(i) {
   if (current.translate && c.translated) {
     const p = document.createElement('div');
     p.className = 'summary';
-    appendRichText(p, c.summary_ja, c.articles);
+    appendRichText(p, stripTitleEcho(c.title_ja, c.summary_ja), c.articles);
     $detailBody.appendChild(p);
   } else if (current.translate) {
     const note = document.createElement('p');
@@ -223,6 +235,15 @@ function neighborCategory(step) {
   const idx = categories.findIndex((c) => current && c.file === current.file);
   if (idx < 0) return null;
   return categories[idx + step] || null;
+}
+
+// 一部の訳文は summary の先頭に見出しの言い換えを含めてくる。同じ文が2回続けて
+// 読めないように、title と一致する先頭部分を落とす
+function stripTitleEcho(titleJa, summaryJa) {
+  if (titleJa && summaryJa.startsWith(titleJa)) {
+    return summaryJa.slice(titleJa.length).replace(/^[\s]+/, '');
+  }
+  return summaryJa;
 }
 
 $refreshBtn.addEventListener('click', async () => {
