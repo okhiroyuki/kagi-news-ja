@@ -81,14 +81,23 @@ main { padding: 0 12px calc(24px + env(safe-area-inset-bottom)); }
   border-radius: 12px;
   padding: 16px;
 }
-#back-btn {
+.detail-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.detail-nav button {
   padding: 6px 12px;
   border: 1px solid #d2d2d7;
   border-radius: 16px;
   background: var(--card);
   font-size: 14px;
-  margin-bottom: 12px;
 }
+.pager { display: flex; align-items: center; gap: 8px; }
+#detail-pos { font-size: 12px; color: var(--muted); min-width: 3.5em; text-align: center; }
 #detail h2 { font-size: 20px; line-height: 1.4; margin: 4px 0 12px; }
 #detail .summary { white-space: pre-wrap; }
 #detail .sources { margin-top: 16px; }

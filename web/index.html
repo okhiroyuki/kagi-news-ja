@@ -21,7 +21,14 @@
   <main>
     <ol id="list"></ol>
     <section id="detail" hidden>
-      <button id="back-btn" type="button">← 一覧へ戻る</button>
+      <div class="detail-nav">
+        <button id="back-btn" type="button">← 一覧へ戻る</button>
+        <div class="pager">
+          <button id="prev-btn" type="button">前へ</button>
+          <span id="detail-pos"></span>
+          <button id="next-btn" type="button">次へ</button>
+        </div>
+      </div>
       <div id="detail-body"></div>
     </section>
   </main>

@@ -2,6 +2,8 @@
 
 let categories = [];
 let current = null;
+let currentClusters = [];
+let currentIndex = -1;
 
 const $tabs = document.getElementById('tabs');
 const $list = document.getElementById('list');
@@ -35,12 +37,14 @@ function renderTabs() {
 
 async function showCategory(cat) {
   current = cat;
+  currentIndex = -1;
   renderTabs();
   $detail.hidden = true;
   $list.hidden = false;
   $list.replaceChildren();
   const clusters = await fetchJSON(`/api/batch/${encodeURIComponent(cat.file)}`);
-  $list.replaceChildren(...clusters.map((c) => {
+  currentClusters = clusters;
+  $list.replaceChildren(...clusters.map((c, i) => {
     const li = document.createElement('li');
     const title = document.createElement('div');
     title.textContent = c.translated ? c.title_ja : c.title;
@@ -55,14 +59,21 @@ async function showCategory(cat) {
     src.className = 'src';
     src.textContent = `${topArticles(c, 1).map((a) => a.domain).join(', ')}・${(c.articles || []).length}記事`;
     li.appendChild(src);
-    li.addEventListener('click', () => showDetail(c));
+    li.addEventListener('click', () => showDetailAt(i));
     return li;
   }));
 }
 
-function showDetail(c) {
+// 詳細はカテゴリ内の記事を前後できる。端に着いたら一周する（次を読み続けられるように）
+function showDetailAt(i) {
+  const n = currentClusters.length;
+  if (n === 0) return;
+  currentIndex = ((i % n) + n) % n;
+  const c = currentClusters[currentIndex];
   $list.hidden = true;
   $detail.hidden = false;
+  window.scrollTo({ top: 0 });
+  document.getElementById('detail-pos').textContent = `${currentIndex + 1} / ${n}`;
   $detailBody.replaceChildren();
 
   const h2 = document.createElement('h2');
@@ -116,13 +127,17 @@ function showDetail(c) {
 document.getElementById('back-btn').addEventListener('click', () => {
   $detail.hidden = true;
   $list.hidden = false;
+  currentIndex = -1;
 });
 
-// 左右スワイプでカテゴリを切り替える（Android の PWA での操作を想定）。
+document.getElementById('prev-btn').addEventListener('click', () => showDetailAt(currentIndex - 1));
+document.getElementById('next-btn').addEventListener('click', () => showDetailAt(currentIndex + 1));
+
+// 左右スワイプ: 一覧ではカテゴリ切替、詳細では記事の前後移動。
 // 縦スクロールと区別するため、横成分が縦成分の2倍以上かつ60px超のときだけ反応する
 let touchX = 0, touchY = 0, tracking = false;
 document.querySelector('main').addEventListener('touchstart', (e) => {
-  if (e.touches.length !== 1 || !$detail.hidden) return;
+  if (e.touches.length !== 1) return;
   touchX = e.touches[0].clientX;
   touchY = e.touches[0].clientY;
   tracking = true;
@@ -134,16 +149,31 @@ document.querySelector('main').addEventListener('touchend', (e) => {
   const dx = e.changedTouches[0].clientX - touchX;
   const dy = e.changedTouches[0].clientY - touchY;
   if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 2) return;
-  const next = neighborCategory(dx < 0 ? 1 : -1);
-  if (next) showCategory(next);
+  if (dx < 0) {
+    // 左スワイプ: 詳細では次の記事、一覧では次のカテゴリ
+    if (!$detail.hidden) showDetailAt(currentIndex + 1);
+    else {
+      const next = neighborCategory(1);
+      if (next) showCategory(next);
+    }
+  } else {
+    if (!$detail.hidden) showDetailAt(currentIndex - 1);
+    else {
+      const prev = neighborCategory(-1);
+      if (prev) showCategory(prev);
+    }
+  }
 }, { passive: true });
 
-// Mac での検証用に ←/→ キーでもカテゴリを切り替えられるようにする
+// Mac での検証用に ←/→ キーでも同じ動きにする
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-  if (!$detail.hidden) return;
-  const next = neighborCategory(e.key === 'ArrowRight' ? 1 : -1);
-  if (next) showCategory(next);
+  if (!$detail.hidden) {
+    showDetailAt(currentIndex + (e.key === 'ArrowRight' ? 1 : -1));
+  } else {
+    const next = neighborCategory(e.key === 'ArrowRight' ? 1 : -1);
+    if (next) showCategory(next);
+  }
 });
 
 function neighborCategory(step) {
