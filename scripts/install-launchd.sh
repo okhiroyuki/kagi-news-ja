@@ -1,5 +1,11 @@
 #!/bin/sh
 # kagi-news-ja の launchd 登録スクリプト。
+#
+# 実行バイナリ・config・DB・ログは ~/Library/Application Support/kagi-news-ja/ に
+# 置く。理由: リポジトリ（~/Documents 下）から直接 launchd で起動すると、macOS の
+# 書類フォルダアクセス許可（TCC）でプロセスが無言でブロックされ、ダイアログも
+# 出ないことがある。Application Support は対象外なのでこれを避けられる。
+#
 # 実行時刻は毎日 0:30（ローカル時刻）。Kagi News は正午 UTC 頃（日本時間 21 時頃）に
 # 1 日 1 回更新されるため、0:30 の時点で参照するのはその日の確定バッチである。
 # 実行は冪等（前回バッチ timestamp と同じなら何もしない）なので、
@@ -8,63 +14,68 @@ set -eu
 
 cd "$(dirname "$0")/.."
 REPO="$(pwd)"
-BIN="$REPO/kagi-news-ja-server"
-LABEL="com.kagi-news-ja.refresh"
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-LOGDIR="$REPO/logs"
+RUNDIR="$HOME/Library/Application Support/kagi-news-ja"
+LOGDIR="$RUNDIR/logs"
 
 echo "building..."
-go build -o "$BIN" .
+go build -o kagi-news-ja-server .
+
+echo "installing to $RUNDIR"
+mkdir -p "$LOGDIR"
+cp -f kagi-news-ja-server "$RUNDIR/"
+cp -f config.json "$RUNDIR/config.json"
+
+# リポジトリに DB がある（開発用に手動実行していた）なら、ランタイム側へ引き継ぐ
+if [ -f kagi-news.db ] && [ ! -f "$RUNDIR/kagi-news.db" ]; then
+  cp kagi-news.db "$RUNDIR/kagi-news.db"
+  echo "migrated kagi-news.db"
+fi
+
+BIN="$RUNDIR/kagi-news-ja-server"
+CONFIG="$RUNDIR/config.json"
 
 # 毎日 0:30 ローカル時刻に実行する
 HOUR=0
 MIN=30
 
-mkdir -p "$LOGDIR"
-cat > "$PLIST" <<EOF
+cat > /tmp/kagi-news-refresh.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>$LABEL</string>
+  <key>Label</key><string>com.kagi-news-ja.refresh</string>
   <key>ProgramArguments</key>
   <array>
     <string>$BIN</string>
     <string>-refresh</string>
     <string>-config</string>
-    <string>$REPO/config.json</string>
+    <string>$CONFIG</string>
   </array>
+  <key>RunAtLoad</key><true/>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key><integer>$HOUR</integer>
     <key>Minute</key><integer>$MIN</integer>
   </dict>
-  <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>$LOGDIR/refresh.log</string>
   <key>StandardErrorPath</key><string>$LOGDIR/refresh.err</string>
 </dict>
 </plist>
 EOF
 
-launchctl unload "$PLIST" 2>/dev/null || true
-launchctl load "$PLIST"
-echo "installed: $PLIST"
-
-# 常駐サーバー（PWA の配信元）も launchd に登録する。KeepAlive 付きなので、
-# クラッシュ時と Mac 再起動後も自動で立ち上がる
-SLABEL="com.kagi-news-ja.server"
-SPLIST="$HOME/Library/LaunchAgents/$SLABEL.plist"
-cat > "$SPLIST" <<EOF
+# 常駐サーバー（PWA の配信元）。KeepAlive 付きなので、クラッシュ時と Mac 再起動後も
+# 自動で立ち上がる
+cat > /tmp/kagi-news-server.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>$SLABEL</string>
+  <key>Label</key><string>com.kagi-news-ja.server</string>
   <key>ProgramArguments</key>
   <array>
     <string>$BIN</string>
     <string>-config</string>
-    <string>$REPO/config.json</string>
+    <string>$CONFIG</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -74,6 +85,12 @@ cat > "$SPLIST" <<EOF
 </plist>
 EOF
 
-launchctl unload "$SPLIST" 2>/dev/null || true
-launchctl load "$SPLIST"
-echo "installed: $SPLIST"
+for NAME in refresh server; do
+  PLIST="$HOME/Library/LaunchAgents/com.kagi-news-ja.$NAME.plist"
+  launchctl unload "$PLIST" 2>/dev/null || true
+  rm -f "$PLIST"
+  cp /tmp/kagi-news-$NAME.plist "$PLIST"
+  launchctl load "$PLIST"
+  echo "installed: $PLIST"
+done
+rm -f /tmp/kagi-news-refresh.plist /tmp/kagi-news-server.plist
