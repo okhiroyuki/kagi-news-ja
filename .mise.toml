@@ -1,0 +1,26 @@
+# ツールバージョンの情報源。node はここが唯一のピン箇所で、CI の web-test
+# ジョブは jdx/mise-action でここを読む。go は CI が go.mod を go-version-file
+# として読むため、[tools].go は go.mod の `go` ディレクティブと揃えておく。
+[tools]
+go = "1.27"
+node = "26"
+
+[tasks.test]
+description = "Go とフロントの両テストを実行する"
+depends = ["test:go", "test:web"]
+
+[tasks."test:go"]
+description = "Go の vet とテスト"
+run = "go vet ./... && go test ./..."
+
+[tasks."test:web"]
+description = "PWA のテスト（vitest）"
+run = "npx vitest run"
+
+[tasks.smoke]
+description = "一時インスタンスを起動して静的配信と API 応答を確認する"
+run = "scripts/smoke.sh boot"
+
+[tasks.deploy]
+description = "launchd に再登録して稼働中サーバーへ反映する"
+run = "scripts/install-launchd.sh"

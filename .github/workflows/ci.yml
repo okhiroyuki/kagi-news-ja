@@ -28,10 +28,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      # node のバージョンは .mise.toml が唯一のピン箇所。actions/setup-node の
+      # node-version と 2 箇所にピンすると片方だけ更新されてズレるため、
+      # mise-action に一本化する。install_args で node だけ入れ、go の
+      # ダウンロードをこのジョブで省く
+      - uses: jdx/mise-action@v5
         with:
-          node-version: 22.24.0
-          cache: npm
+          install_args: node
       - run: npm ci
       - run: npx vitest run
 
