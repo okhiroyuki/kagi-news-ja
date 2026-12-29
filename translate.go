@@ -42,6 +42,9 @@ const fmSchema = `{
 // `fm` CLI (macOS 26+). It is the default Translator implementation.
 type FMTranslator struct {
 	schemaPath string
+	// fmCommand は実行する CLI の名前。テストが偽コマンドを注入して
+	// fm CLI なしでリトライ・パースの振る舞いを検証できるようにしている
+	fmCommand string
 }
 
 // NewFMTranslator writes the output schema to a temp file and returns a ready
@@ -55,7 +58,7 @@ func NewFMTranslator() (*FMTranslator, error) {
 	if err := os.WriteFile(path, []byte(fmSchema), 0o600); err != nil {
 		return nil, err
 	}
-	return &FMTranslator{schemaPath: path}, nil
+	return &FMTranslator{schemaPath: path, fmCommand: "fm"}, nil
 }
 
 type fmOutput struct {
@@ -90,7 +93,8 @@ func (t *FMTranslator) Translate(ctx context.Context, title, summary string) (st
 	return "", "", lastErr
 }
 
-func backoff(attempt int) time.Duration {
+// backoff はリトライ間隔。テストが待ち時間をゼロ近くに短縮できるよう変数にしている
+var backoff = func(attempt int) time.Duration {
 	if attempt <= 2 {
 		return 2 * time.Second
 	}
@@ -104,7 +108,7 @@ func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, stri
 	defer cancel()
 
 	var stderr strings.Builder
-	cmd := exec.CommandContext(cctx, "fm", "respond",
+	cmd := exec.CommandContext(cctx, t.fmCommand, "respond",
 		"--no-stream",
 		"--schema", t.schemaPath,
 		"--guardrails", "permissive-content-transformations",

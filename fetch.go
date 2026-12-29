@@ -8,7 +8,9 @@ import (
 	"time"
 )
 
-const newsBaseURL = "https://news.kagi.com/"
+// newsBaseURL は Kagi News のバッチ置き場。テストが httptest サーバーへ
+// 向け替えできるように var にしている（本番コードは書き換えない）
+var newsBaseURL = "https://news.kagi.com/"
 
 // Article is one original news link inside a cluster.
 type Article struct {
