@@ -105,6 +105,7 @@ func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, stri
 	cmd := exec.CommandContext(cctx, "fm", "respond",
 		"--no-stream",
 		"--schema", t.schemaPath,
+		"--guardrails", "permissive-content-transformations",
 		"-i", translateInstructions,
 	)
 	cmd.Stdin = strings.NewReader(prompt)

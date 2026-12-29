@@ -4,7 +4,7 @@ Kagi News を Mac 上で取得し、Apple Intelligence（Foundation Models）の
 
 ## しくみ
 
-1. launchd が毎日 12:45 UTC（日本時間 21:45）に `kagi-news-ja-server -refresh` を実行する
+1. launchd が毎日 0:30（ローカル時刻）に `kagi-news-ja-server -refresh` を実行する
 2. news.kagi.com の認証不要の公開 JSON からニュースを取得し、SQLite に保存する
 3. `fm` CLI（macOS 26+ に同梱の端末内モデル）で見出しと要約を英日翻訳する
 4. 常駐サーバー（ポート 8438）が翻訳済みデータを配信し、`tailscale serve` 経由でスマホの PWA から読む
@@ -28,7 +28,7 @@ Kagi News を Mac 上で取得し、Apple Intelligence（Foundation Models）の
 
 ## 毎日自動更新する
 
-`scripts/install-launchd.sh` を実行すると、`-refresh` の毎日実行が launchd に登録されます。実行時刻は 12:45 UTC をローカル時刻に換算したものです。理由: Kagi News の更新は正午 UTC 頃に始まり、要約処理に約 30 分かかるため、その完了を見計らっています。
+`scripts/install-launchd.sh` を実行すると、`-refresh` の毎日実行と、配信サーバーの常駐が launchd に登録されます。実行時刻は毎日 0:30（ローカル時刻）です。理由: Kagi News の更新は正午 UTC 頃に始まり、翌日の更新まで内容が変わらないため、深夜の実行でも同じバッチを翻訳できます。
 
 更新実行は冪等です。取得したバッチの timestamp が前回と同じなら何もせず終了するため、Mac がスリープして実行時刻を逃しても、起床後の実行で取りこぼしなく回収できます。
 
