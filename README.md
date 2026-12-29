@@ -1,0 +1,58 @@
+# kagi-news-ja
+
+Kagi News を Mac 上で取得し、Apple Intelligence（Foundation Models）のローカル LLM で英日翻訳して、tailnet 内のスマホから PWA として読む、個人ユースのツールです。Kagi News は 1 日 1 回（正午 UTC 頃）更新されるため（[Kagi News 公式ドキュメント](https://help.kagi.com/kagi/news)）、このツールも 1 日 1 回、その更新直後に取得と翻訳を行います。
+
+## しくみ
+
+1. launchd が毎日 12:45 UTC（日本時間 21:45）に `kagi-news-ja-server -refresh` を実行する
+2. news.kagi.com の認証不要の公開 JSON からニュースを取得し、SQLite に保存する
+3. `fm` CLI（macOS 26+ に同梱の端末内モデル）で見出しと要約を英日翻訳する
+4. 常駐サーバー（ポート 8438）が翻訳済みデータを配信し、`tailscale serve` 経由でスマホの PWA から読む
+
+翻訳対象は Kagi が作成した見出し（`title`）と要約（`short_summary`）のみです。理由: 端末内モデルは低速なため、記事本文までは翻訳せず、原文は各社サイトへのリンクで読みます。
+
+## 必要なもの
+
+- macOS 26+ かつ Apple Silicon で、Apple Intelligence が有効な Mac
+- Go 1.27+
+- `sudo fm license` を実行して Foundation Models CLI の利用規約に同意済みであること
+
+## 起動する
+
+1. `go build -o kagi-news-ja-server .` でビルドする
+2. `./kagi-news-ja-server` でサーバーを起動する（`http://127.0.0.1:8438`）
+3. `tailscale serve --bg 8438` で tailnet に公開する。理由: PWA のホーム画面追加は HTTPS が必要なため
+4. スマホのブラウザで `https://<Mac名>.<tailnet名>.ts.net` を開き、ホーム画面に追加する
+
+初回の取得と翻訳は `./kagi-news-ja-server -refresh` で手動実行できます（初期カテゴリ 7 つで約 10 分かかります）。
+
+## 毎日自動更新する
+
+`scripts/install-launchd.sh` を実行すると、`-refresh` の毎日実行が launchd に登録されます。実行時刻は 12:45 UTC をローカル時刻に換算したものです。理由: Kagi News の更新は正午 UTC 頃に始まり、要約処理に約 30 分かかるため、その完了を見計らっています。
+
+更新実行は冪等です。取得したバッチの timestamp が前回と同じなら何もせず終了するため、Mac がスリープして実行時刻を逃しても、起床後の実行で取りこぼしなく回収できます。
+
+## カテゴリを変える
+
+`config.json` の `categories` を編集します。カテゴリの追加・削除はこのファイルの変更だけで済みます。
+
+```json
+{ "name": "AI", "file": "ai.json", "translate": true }
+```
+
+`translate` を `false` にすると翻訳せずそのまま表示します。日本語で書かれているカテゴリ（例: Japan）はこの設定にします。全カテゴリの一覧は `https://news.kagi.com/kite.json` で確認できます。
+
+## API
+
+| パス | メソッド | 役割 |
+| --- | --- | --- |
+| `/api/categories` | GET | カテゴリ一覧と最新バッチの状態 |
+| `/api/batch/{category.json}` | GET | 指定カテゴリの最新バッチ（翻訳済みを含む） |
+| `/api/refresh` | POST | 取得と翻訳をバックグラウンドで開始する |
+| `/api/status` | GET | 更新処理の実行状態 |
+
+## スコープと制約
+
+- 個人ユースです。アクセスは tailnet 内のみで、インターネットには公開しません
+- 新しいバッチの翻訳が終わるまで、その記事は英語のまま「未翻訳」印付きで表示されます
+- Kagi News 公開 JSON のフォーマット変更には、未知フィールドの無視と壊れたバッチのスキップで対応します
