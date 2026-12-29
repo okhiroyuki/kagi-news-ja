@@ -32,7 +32,7 @@ jobs:
       # node-version と 2 箇所にピンすると片方だけ更新されてズレるため、
       # mise-action に一本化する。install_args で node だけ入れ、go の
       # ダウンロードをこのジョブで省く
-      - uses: jdx/mise-action@v5
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           install_args: node
       - run: npm ci
