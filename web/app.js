@@ -393,10 +393,14 @@ document.getElementById('next-btn').addEventListener('click', () => showDetailAt
 
 // 左右スワイプ: 一覧ではカテゴリ切替、詳細では記事の前後移動。
 // 縦スクロールと区別するため、横成分が縦成分の2倍以上かつ60px超のときだけ反応する。
-// touchend を待たず touchmove の時点で発動する。画面端の戻るジェスチャーなどで
+// touchend を待たず move の時点で発動する。画面端の戻るジェスチャーなどで
 // システムにタッチを奪われると touchcancel が来て touchend が消えるため、
 // touchend 待ちだとそのスワイプが無駄になる
-let touchX = 0, touchY = 0, tracking = false;
+// touch でなく pointer を使う理由: sw-fresh 経由の再描画で pointerdown の対象
+// ノードが replaceChildren で外れると、以降の touch 系イベントは外れたノードに
+// 届き main まで伝播しない。pointer は対象が外れた後も生きているノードへ
+// 再ターゲットされるため、再描画が挟まってもスワイプが死なない
+let swipePointerId = null, startX = 0, startY = 0;
 const SWIPE_MIN_PX = 60;
 
 // 条件を満たしていればスワイプを実行し、発動したかどうかを返す
@@ -419,38 +423,32 @@ function fireSwipe(dx, dy) {
   return true;
 }
 
-document.querySelector('main').addEventListener('touchstart', (e) => {
-  if (e.touches.length !== 1) {
-    tracking = false;
-    return;
-  }
-  touchX = e.touches[0].clientX;
-  touchY = e.touches[0].clientY;
-  tracking = true;
+document.querySelector('main').addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'touch') return;
+  if (swipePointerId !== null) return; // 2本目の指は追跡しない
+  swipePointerId = e.pointerId;
+  startX = e.clientX;
+  startY = e.clientY;
 }, { passive: true });
 
-document.querySelector('main').addEventListener('touchmove', (e) => {
-  if (!tracking) return;
-  if (e.touches.length !== 1) {
-    tracking = false;
-    return;
-  }
-  // 発動したら同じタッチでは判定しない。touchcancel 後の touchend 誤発動も防ぐ
-  if (fireSwipe(e.touches[0].clientX - touchX, e.touches[0].clientY - touchY)) {
-    tracking = false;
+document.querySelector('main').addEventListener('pointermove', (e) => {
+  if (e.pointerId !== swipePointerId) return;
+  // 発動したら同じタッチでは判定しない
+  if (fireSwipe(e.clientX - startX, e.clientY - startY)) {
+    swipePointerId = null;
   }
 }, { passive: true });
 
-// エッジからの戻るジェスチャーはシステムに取られ、touchend の代わりに
-// touchcancel が来る。発動済みなら tracking はもう false なので無視される
-document.querySelector('main').addEventListener('touchcancel', () => {
-  tracking = false;
+// ネイティブスクロールや画面端の戻るジェスチャーに取られたときは
+// pointercancel が来る。発動済みなら swipePointerId はもう null なので無視される
+document.querySelector('main').addEventListener('pointercancel', () => {
+  swipePointerId = null;
 }, { passive: true });
 
-document.querySelector('main').addEventListener('touchend', (e) => {
-  if (!tracking) return;
-  tracking = false;
-  fireSwipe(e.changedTouches[0].clientX - touchX, e.changedTouches[0].clientY - touchY);
+document.querySelector('main').addEventListener('pointerup', (e) => {
+  if (e.pointerId !== swipePointerId) return;
+  swipePointerId = null;
+  fireSwipe(e.clientX - startX, e.clientY - startY);
 }, { passive: true });
 
 // Mac での検証用に ←/→ キーでも同じ動きにする
