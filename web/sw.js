@@ -1,4 +1,4 @@
-const CACHE = 'kagi-news-v5';
+const CACHE = 'kagi-news-v6';
 
 // サーバー（Mac上のlaunchd）が落ちていてもニュースが読めるのが目的。
 // シェルは precache して cache-first、API の GET は network-first で

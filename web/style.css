@@ -52,7 +52,14 @@ h1 { font-size: 18px; margin: 0; }
 }
 #tabs button.active { background: var(--text); color: #fff; border-color: var(--text); }
 
-main { padding: 0 12px calc(24px + env(safe-area-inset-bottom)); }
+main {
+  padding: 0 12px calc(24px + env(safe-area-inset-bottom));
+  /* pointer イベントでのスワイプ検出用。touch-action 未指定(auto)だと横方向の
+     ジェスチャーもブラウザがネイティブパンに奪って pointercancel が即座に来て、
+     pointermove が進まない。pan-y で縦スクロールはネイティブに任せ、
+     横ジェスチャーは JS のスワイプ判定に残す */
+  touch-action: pan-y;
+}
 
 #list { list-style: none; margin: 0; padding: 0; }
 #list li {
