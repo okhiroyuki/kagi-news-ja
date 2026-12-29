@@ -358,7 +358,22 @@ $refreshBtn.addEventListener('click', async () => {
 });
 
 async function init() {
-  categories = await fetchJSON(apiUrl('categories'));
+  try {
+    categories = await fetchJSON(apiUrl('categories'));
+  } catch (e) {
+    // サーバーに届かずキャッシュもない状態（初回はオフラインで開けない）。
+    // 白画面にせず、どうすれば読めるようになるかを示す
+    currentClusters = [];
+    $list.replaceChildren(...['サーバーに接続できず、保存データもありません。オンラインで一度開くと全カテゴリが保存されます'].map((msg) => {
+      const li = document.createElement('li');
+      li.className = 'offline-note';
+      li.textContent = msg;
+      return li;
+    }));
+    history.replaceState({ view: 'list' }, '');
+    history.pushState({ view: 'list' }, '');
+    return;
+  }
   renderTabs();
   const first = categories[0];
   if (first) await showCategory(first);
@@ -366,6 +381,23 @@ async function init() {
   // アプリが閉じず、同じ一覧に戻るだけになる
   history.replaceState({ view: 'list' }, '');
   history.pushState({ view: 'list' }, '');
+  prewarmBatches();
+}
+
+// 未訪問カテゴリのバッチもキャッシュに取り込む。ニュースは1日1回の更新なので、
+// 12時間に1回だけ全カテゴリを再取得して鮮新化する（訪問のたびに全取得しない）
+async function prewarmBatches() {
+  const now = Date.now();
+  let last = 0;
+  try { last = Number(localStorage.getItem('kagi-prewarmed-at') || 0); } catch {}
+  if (now - last < 12 * 3600 * 1000) return;
+  try { localStorage.setItem('kagi-prewarmed-at', String(now)); } catch {}
+  for (const cat of categories) {
+    if (current && cat.file === current.file) continue;
+    try {
+      await fetchJSON(apiUrl(`batch/${encodeURIComponent(cat.file)}`));
+    } catch {}
+  }
 }
 
 init();

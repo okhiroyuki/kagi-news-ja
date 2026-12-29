@@ -22,8 +22,30 @@ self.addEventListener('activate', (e) => {
     caches.keys().then((keys) =>
       Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
+    .then(() => precacheData())
   );
 });
+
+// 全カテゴリのデータを一括でキャッシュに取り込む。activate 時に走らせることで、
+// SW更新後の1回のオンライン訪問で全カテゴリがオフラインで読めるようになる。
+// 日次の鮮新化はページ側の prewarm（app.js）が担う
+async function precacheData() {
+  let cats;
+  try {
+    const res = await fetch('api/categories', { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return;
+    await caches.open(CACHE).then((c) => c.put('api/categories', res.clone()));
+    cats = await res.json();
+  } catch {
+    return;
+  }
+  await Promise.all(cats.map(async (cat) => {
+    try {
+      const res = await fetch(`api/batch/${encodeURIComponent(cat.file)}`, { signal: AbortSignal.timeout(10000) });
+      if (res.ok) await caches.open(CACHE).then((c) => c.put(`api/batch/${encodeURIComponent(cat.file)}`, res));
+    } catch {}
+  }));
+}
 
 // キャッシュから応答したことをページに伝えるためのヘッダを足す。
 // ページはこれを見てオフライン表示を出す
