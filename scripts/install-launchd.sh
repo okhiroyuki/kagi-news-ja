@@ -1,15 +1,17 @@
 #!/bin/sh
 # kagi-news-ja の launchd 登録スクリプト。
 #
+# 常駐サーバー 1 プロセスに取得・翻訳も内蔵しており、launchd への登録は
+# com.kagi-news-ja.server の 1 件だけ。日次の取得・翻訳はサーバー内の
+# スケジューラ（起動直後 1 回 + 毎日 0:30 ローカル時刻）が行う。
+#
 # 実行バイナリ・config・DB・ログは ~/Library/Application Support/kagi-news-ja/ に
 # 置く。理由: リポジトリ（~/Documents 下）から直接 launchd で起動すると、macOS の
 # 書類フォルダアクセス許可（TCC）でプロセスが無言でブロックされ、ダイアログも
 # 出ないことがある。Application Support は対象外なのでこれを避けられる。
 #
-# 実行時刻は毎日 0:30（ローカル時刻）。Kagi News は正午 UTC 頃（日本時間 21 時頃）に
-# 1 日 1 回更新されるため、0:30 の時点で参照するのはその日の確定バッチである。
-# 実行は冪等（前回バッチ timestamp と同じなら何もしない）なので、
-# Mac がスリープして時刻を逃しても、起床時の起動時に取りこぼし分が 1 回走る。
+# Kagi News は正午 UTC 頃（日本時間 21 時頃）に 1 日 1 回更新されるため、
+# 0:30 の時点で参照するのはその日の確定バッチである。
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -36,36 +38,17 @@ fi
 BIN="$RUNDIR/kagi-news-ja-server"
 CONFIG="$RUNDIR/config.json"
 
-# 毎日 0:30 ローカル時刻に実行する
-HOUR=0
-MIN=30
+# 旧構成（refresh 専用 agent と server agent の 2 件構成）からの移行。
+# refresh 専用 agent が残っていれば撤去する。2 件が同じバイナリ名だったため、
+# システム設定のバックグラウンド項目に同名の行が 2 行並ぶ原因だった
+LEGACY="$HOME/Library/LaunchAgents/com.kagi-news-ja.refresh.plist"
+if [ -f "$LEGACY" ]; then
+  launchctl unload "$LEGACY" 2>/dev/null || true
+  rm -f "$LEGACY"
+  echo "removed legacy: com.kagi-news-ja.refresh (refresh is now built into the server)"
+fi
 
-cat > /tmp/kagi-news-refresh.plist <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>com.kagi-news-ja.refresh</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$BIN</string>
-    <string>-refresh</string>
-    <string>-config</string>
-    <string>$CONFIG</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key><integer>$HOUR</integer>
-    <key>Minute</key><integer>$MIN</integer>
-  </dict>
-  <key>StandardOutPath</key><string>$LOGDIR/refresh.log</string>
-  <key>StandardErrorPath</key><string>$LOGDIR/refresh.err</string>
-</dict>
-</plist>
-EOF
-
-# 常駐サーバー（PWA の配信元）。KeepAlive 付きなので、クラッシュ時と Mac 再起動後も
+# 常駐サーバー（PWA の配信元と日次の取得・翻訳）。KeepAlive 付きなので、クラッシュ時と Mac 再起動後も
 # 自動で立ち上がる
 cat > /tmp/kagi-news-server.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -87,7 +70,7 @@ cat > /tmp/kagi-news-server.plist <<EOF
 </plist>
 EOF
 
-for NAME in refresh server; do
+for NAME in server; do
   PLIST="$HOME/Library/LaunchAgents/com.kagi-news-ja.$NAME.plist"
   launchctl unload "$PLIST" 2>/dev/null || true
   rm -f "$PLIST"

@@ -100,14 +100,22 @@ func (s *server) handleBatch(w http.ResponseWriter, r *http.Request, file string
 // handleRefresh starts a background refresh (fetch + translate). Only one can
 // run at a time; the result is observable via /api/status.
 func (s *server) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	if !s.refreshMu.TryLock() {
+	if !s.tryStartRefresh() {
 		writeJSON(w, map[string]string{"state": "already_running"})
 		return
 	}
+	writeJSON(w, map[string]string{"state": "started"})
+}
+
+// tryStartRefresh starts a refresh if none is running, and reports whether it
+// started. Used by both the /api/refresh endpoint and the scheduler.
+func (s *server) tryStartRefresh() bool {
+	if !s.refreshMu.TryLock() {
+		return false
+	}
 	s.refreshMu.Unlock()
 	if s.refreshing {
-		writeJSON(w, map[string]string{"state": "already_running"})
-		return
+		return false
 	}
 	s.refreshing = true
 	go func() {
@@ -118,7 +126,29 @@ func (s *server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		}()
 		s.lastResult = runRefresh(s.cfg, s.store)
 	}()
-	writeJSON(w, map[string]string{"state": "started"})
+	return true
+}
+
+// startRefreshScheduler runs the daily refresh inside the resident server,
+// replacing the former dedicated launchd agent. It runs once on startup as
+// catch-up (idempotent, same as the old agent's RunAtLoad), then every day at
+// 0:30 local time, matching the Kagi News update cadence (around noon UTC).
+func (s *server) startRefreshScheduler() {
+	go func() {
+		s.tryStartRefresh()
+		for {
+			now := time.Now()
+			next := time.Date(now.Year(), now.Month(), now.Day(), 0, 30, 0, 0, now.Location())
+			if !next.After(now) {
+				next = next.Add(24 * time.Hour)
+			}
+			time.Sleep(time.Until(next))
+			// A tick missed while the Mac was asleep fires late on wake; a
+			// manual refresh in progress is skipped and retried next day, or
+			// can be run via /api/refresh.
+			s.tryStartRefresh()
+		}
+	}()
 }
 
 func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {

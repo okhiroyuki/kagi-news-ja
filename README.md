@@ -4,7 +4,7 @@ Kagi News を Mac 上で取得し、Apple Intelligence（Foundation Models）の
 
 ## しくみ
 
-1. launchd が毎日 0:30（ローカル時刻）に `kagi-news-ja-server -refresh` を実行する
+1. 常駐サーバー（`kagi-news-ja-server`）が毎日 0:30（ローカル時刻）に Kagi News の取得と翻訳を実行する
 2. news.kagi.com の認証不要の公開 JSON からニュースを取得し、SQLite に保存する
 3. `fm` CLI（macOS 26+ に同梱の端末内モデル）で見出しと要約を英日翻訳する
 4. 常駐サーバー（ポート 8438）が翻訳済みデータを配信し、`tailscale serve` 経由でスマホの PWA から読む
@@ -28,7 +28,7 @@ Kagi News を Mac 上で取得し、Apple Intelligence（Foundation Models）の
 
 ## 毎日自動更新する
 
-`scripts/install-launchd.sh` を実行すると、`-refresh` の毎日実行と、配信サーバーの常駐が launchd に登録されます。実行時刻は毎日 0:30（ローカル時刻）です。理由: Kagi News の更新は正午 UTC 頃に始まり、翌日の更新まで内容が変わらないため、深夜の実行でも同じバッチを翻訳できます。
+`scripts/install-launchd.sh` を実行すると、常駐サーバー 1 プロセスが launchd に登録されます。サーバーは起動直後に 1 回、その後は毎日 0:30（ローカル時刻）に取得と翻訳を実行します。実行時刻の理由: Kagi News の更新は正午 UTC 頃に始まり、翌日の更新まで内容が変わらないため、深夜の実行でも同じバッチを翻訳できます。
 
 実行バイナリ・config・DB・ログは `~/Library/Application Support/kagi-news-ja/` に置かれます。理由: launchd から `~/Documents` 下のバイナリを直接起動すると、macOS の書類フォルダアクセス許可（TCC）でプロセスが無言でブロックされることがあるためです。`config.json` を変えたら install スクリプトを再実行すると反映されます。
 
