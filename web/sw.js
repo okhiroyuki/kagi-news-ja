@@ -1,4 +1,4 @@
-const CACHE = 'kagi-news-v3';
+const CACHE = 'kagi-news-v4';
 
 // サーバー（Mac上のlaunchd）が落ちていてもニュースが読めるのが目的。
 // シェルは precache して cache-first、API の GET は network-first で
@@ -97,6 +97,13 @@ async function apiFetch(e) {
       const res = await fetch(e.request, { signal: AbortSignal.timeout(4000) });
       if (!res.ok) return; // 5xx・404ではキャッシュを温め直さない
       const copy = res.clone();
+      const fresh = await res.text();
+      const old = await caches.match(e.request);
+      const oldText = old ? await old.text() : null;
+      // 中身が変わらない限り sw-fresh を出さない。ページは sw-fresh を受けて
+      // 再取得するため、無条件に出すと「再取得→sw-fresh→再取得」のループに
+      // なり、詳細表示中は再描画のたびにスクロールが最上部へ戻される
+      if (fresh === oldText) return;
       await caches.open(CACHE).then((c) => c.put(e.request, copy));
       notifyClients({ type: 'sw-fresh', url: e.request.url });
     } catch {

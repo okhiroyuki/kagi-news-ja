@@ -105,7 +105,8 @@ async function refreshCurrentView() {
   if ($detail.hidden) {
     renderList();
   } else {
-    renderDetail(Math.min(currentIndex, currentClusters.length - 1));
+    // 裏更新での内容差し替え。読んでいる位置を保つ
+    renderDetail(Math.min(currentIndex, currentClusters.length - 1), true);
   }
 }
 
@@ -237,15 +238,17 @@ function renderList() {
 }
 
 // 詳細の描画のみを行う（履歴操作は呼び出し側が担当）。
-// 詳細はカテゴリ内の記事を前後できる。端に着いたら一周する（次を読み続けられるように）
-function renderDetail(i) {
+// 詳細はカテゴリ内の記事を前後できる。端を超えたときの隣カテゴリへの移動は
+// showDetailAt が担当し、ここでの一周は隣に移れないときのフォールバック。
+// keepScroll は裏更新後の内容差し替え用で、読んでいる位置を維持する
+function renderDetail(i, keepScroll) {
   const n = currentClusters.length;
   if (n === 0) return;
   currentIndex = ((i % n) + n) % n;
   const c = currentClusters[currentIndex];
   $list.hidden = true;
   $detail.hidden = false;
-  window.scrollTo({ top: 0 });
+  if (!keepScroll) window.scrollTo({ top: 0 });
   document.getElementById('detail-pos').textContent = `${currentIndex + 1} / ${n}`;
   $detailBody.replaceChildren();
 
@@ -313,11 +316,49 @@ function openDetail(i) {
 }
 
 // 詳細内の前後移動は今のエントリを差し替えるだけ。記事送りのたびに履歴が
-// 増え続けないようにする
-function showDetailAt(i) {
-  if (currentClusters.length === 0) return;
+// 増え続けないようにする。カテゴリの端を超えて送ったときは一周する代わりに
+// 隣のカテゴリの先頭（後ろ送り）・末尾（前送り）の記事へ移る。
+// 隣のカテゴリがない（端のカテゴリ）か、そのデータを取得できなければ
+// 今までどおりカテゴリ内で一周する
+let switchingCategory = false;
+
+async function showDetailAt(i) {
+  const n = currentClusters.length;
+  if (n === 0) return;
+  if (i < 0 || i >= n) {
+    const next = neighborCategory(i >= n ? 1 : -1);
+    if (next) {
+      // 連打やキーリピートで隣カテゴリへの取得を重ねない
+      if (switchingCategory) return;
+      switchingCategory = true;
+      const moved = await switchCategoryDetail(next, i >= n ? 0 : -1);
+      switchingCategory = false;
+      if (moved) return;
+    }
+    i = ((i % n) + n) % n;
+  }
   renderDetail(i);
   history.replaceState({ view: 'detail', index: currentIndex }, '');
+}
+
+// 詳細を閉じずに隣のカテゴリへ移る。位置は index（0 は先頭、-1 は末尾）。
+// データ取得に成功したときだけ true を返し、失敗時は呼び出し側で
+// カテゴリ内一周にフォールバックさせる
+async function switchCategoryDetail(cat, index) {
+  let clusters;
+  try {
+    clusters = await fetchJSON(apiUrl(`batch/${encodeURIComponent(cat.file)}`));
+  } catch {
+    return false;
+  }
+  if (clusters.length === 0) return false;
+  current = cat;
+  currentClusters = clusters;
+  updateOfflineBanner(cat.batch_ts);
+  renderTabs();
+  renderDetail(index);
+  history.replaceState({ view: 'detail', index: currentIndex }, '');
+  return true;
 }
 
 document.getElementById('back-btn').addEventListener('click', () => {
@@ -351,29 +392,18 @@ document.getElementById('prev-btn').addEventListener('click', () => showDetailAt
 document.getElementById('next-btn').addEventListener('click', () => showDetailAt(currentIndex + 1));
 
 // 左右スワイプ: 一覧ではカテゴリ切替、詳細では記事の前後移動。
-// 縦スクロールと区別するため、横成分が縦成分の2倍以上かつ60px超のときだけ反応する
+// 縦スクロールと区別するため、横成分が縦成分の2倍以上かつ60px超のときだけ反応する。
+// touchend を待たず touchmove の時点で発動する。画面端の戻るジェスチャーなどで
+// システムにタッチを奪われると touchcancel が来て touchend が消えるため、
+// touchend 待ちだとそのスワイプが無駄になる
 let touchX = 0, touchY = 0, tracking = false;
-document.querySelector('main').addEventListener('touchstart', (e) => {
-  if (e.touches.length !== 1) return;
-  touchX = e.touches[0].clientX;
-  touchY = e.touches[0].clientY;
-  tracking = true;
-}, { passive: true });
+const SWIPE_MIN_PX = 60;
 
-// エッジからの戻るジェスチャーはシステムに取られ、touchend の代わりに
-// touchcancel が来る。ここで止めないと次の touchend が誤動作する
-document.querySelector('main').addEventListener('touchcancel', () => {
-  tracking = false;
-}, { passive: true });
-
-document.querySelector('main').addEventListener('touchend', (e) => {
-  if (!tracking) return;
-  tracking = false;
-  const dx = e.changedTouches[0].clientX - touchX;
-  const dy = e.changedTouches[0].clientY - touchY;
-  if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 2) return;
+// 条件を満たしていればスワイプを実行し、発動したかどうかを返す
+function fireSwipe(dx, dy) {
+  if (Math.abs(dx) < SWIPE_MIN_PX || Math.abs(dx) < Math.abs(dy) * 2) return false;
   if (dx < 0) {
-    // 左スワイプ: 詳細では次の記事、一覧では次のカテゴリ
+    // 左スワイプ: 詳細では次の記事（端なら隣カテゴリへ）、一覧では次のカテゴリ
     if (!$detail.hidden) showDetailAt(currentIndex + 1);
     else {
       const next = neighborCategory(1);
@@ -386,6 +416,41 @@ document.querySelector('main').addEventListener('touchend', (e) => {
       if (prev) showCategory(prev);
     }
   }
+  return true;
+}
+
+document.querySelector('main').addEventListener('touchstart', (e) => {
+  if (e.touches.length !== 1) {
+    tracking = false;
+    return;
+  }
+  touchX = e.touches[0].clientX;
+  touchY = e.touches[0].clientY;
+  tracking = true;
+}, { passive: true });
+
+document.querySelector('main').addEventListener('touchmove', (e) => {
+  if (!tracking) return;
+  if (e.touches.length !== 1) {
+    tracking = false;
+    return;
+  }
+  // 発動したら同じタッチでは判定しない。touchcancel 後の touchend 誤発動も防ぐ
+  if (fireSwipe(e.touches[0].clientX - touchX, e.touches[0].clientY - touchY)) {
+    tracking = false;
+  }
+}, { passive: true });
+
+// エッジからの戻るジェスチャーはシステムに取られ、touchend の代わりに
+// touchcancel が来る。発動済みなら tracking はもう false なので無視される
+document.querySelector('main').addEventListener('touchcancel', () => {
+  tracking = false;
+}, { passive: true });
+
+document.querySelector('main').addEventListener('touchend', (e) => {
+  if (!tracking) return;
+  tracking = false;
+  fireSwipe(e.changedTouches[0].clientX - touchX, e.changedTouches[0].clientY - touchY);
 }, { passive: true });
 
 // Mac での検証用に ←/→ キーでも同じ動きにする
