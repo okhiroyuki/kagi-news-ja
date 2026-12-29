@@ -17,6 +17,7 @@ type Category struct {
 type Config struct {
 	Port       int        `json:"port"`
 	DBPath     string     `json:"db_path"`
+	BasePath   string     `json:"base_path"` // e.g. "/news" when served under a path prefix
 	Categories []Category `json:"categories"`
 }
 

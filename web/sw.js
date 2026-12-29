@@ -13,10 +13,11 @@ self.addEventListener('activate', (e) => {
 });
 
 // Network-first for the app shell; never cache /api/ responses so category
-// data always reflects the latest server state.
+// data always reflects the latest server state. The regex also matches when
+// the app is served under a path prefix (e.g. /news/api/...).
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.pathname.startsWith('/api/')) return;
+  if (e.request.method !== 'GET' || /\/api\//.test(url.pathname)) return;
   e.respondWith(
     fetch(e.request)
       .then((res) => {

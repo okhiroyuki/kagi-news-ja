@@ -17,12 +17,14 @@ REPO="$(pwd)"
 RUNDIR="$HOME/Library/Application Support/kagi-news-ja"
 LOGDIR="$RUNDIR/logs"
 
-echo "building..."
-go build -o kagi-news-ja-server .
-
-echo "installing to $RUNDIR"
-mkdir -p "$LOGDIR"
-cp -f kagi-news-ja-server "$RUNDIR/"
+echo "building into $RUNDIR..."
+mkdir -p "$RUNDIR" "$LOGDIR"
+# ランタイム側へ直接ビルドする。理由: 実行中のバイナリを cp で上書きすると、
+# macOS がそのファイルからの新規 exec をコード署名検証に失敗させて黙って kill する
+go build -o "$RUNDIR/kagi-news-ja-server" .
+# 署名状態が壊れた場合（実行中ファイルの上書きなど）に備えてアドホック再署名する。
+# 罪のない新規ビルドでも配置先によって exec が黙って kill される事例があった
+codesign -s - -f "$RUNDIR/kagi-news-ja-server" >/dev/null
 cp -f config.json "$RUNDIR/config.json"
 
 # リポジトリに DB がある（開発用に手動実行していた）なら、ランタイム側へ引き継ぐ

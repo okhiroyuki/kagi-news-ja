@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -29,6 +30,23 @@ func newServer(cfg *Config, store *Store) *server {
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// tailscale serve --set-path=/news のようなパス prefix 配下でも動くよう、
+	// ここで prefix を剥がしてからルーティングする
+	if base := strings.TrimSuffix(s.cfg.BasePath, "/"); base != "" {
+		if r.URL.Path == base {
+			http.Redirect(w, r, base+"/", http.StatusMovedPermanently)
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, base+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		r2 := r.Clone(r.Context())
+		u := *r.URL
+		u.Path = strings.TrimPrefix(r.URL.Path, base)
+		r2.URL = &u
+		r = r2
+	}
 	switch {
 	case r.URL.Path == "/api/categories":
 		s.handleCategories(w, r)

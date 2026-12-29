@@ -18,6 +18,11 @@ async function fetchJSON(url, opts) {
   return res.json();
 }
 
+// 呼び出しはすべて相対パス。ページが /news/ 配下でもどの base path でも動く
+function apiUrl(path) {
+  return 'api/' + path;
+}
+
 function topArticles(c, n) {
   return (c.articles || []).slice(0, n);
 }
@@ -91,7 +96,7 @@ async function showCategory(cat) {
   $detail.hidden = true;
   $list.hidden = false;
   $list.replaceChildren();
-  const clusters = await fetchJSON(`/api/batch/${encodeURIComponent(cat.file)}`);
+  const clusters = await fetchJSON(apiUrl(`batch/${encodeURIComponent(cat.file)}`));
   currentClusters = clusters;
   $list.replaceChildren(...clusters.map((c, i) => {
     const li = document.createElement('li');
@@ -249,7 +254,7 @@ function stripTitleEcho(titleJa, summaryJa) {
 $refreshBtn.addEventListener('click', async () => {
   $refreshBtn.disabled = true;
   try {
-    await fetchJSON('/api/refresh', { method: 'POST' });
+    await fetchJSON(apiUrl('refresh'), { method: 'POST' });
   } catch (e) {
     $refreshState.textContent = `失敗: ${e.message}`;
   } finally {
@@ -258,7 +263,7 @@ $refreshBtn.addEventListener('click', async () => {
 });
 
 async function init() {
-  categories = await fetchJSON('/api/categories');
+  categories = await fetchJSON(apiUrl('categories'));
   renderTabs();
   const first = categories[0];
   if (first) await showCategory(first);
@@ -267,5 +272,5 @@ async function init() {
 init();
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js');
+  navigator.serviceWorker.register('sw.js');
 }

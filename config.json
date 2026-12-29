@@ -1,6 +1,7 @@
 {
   "port": 8438,
   "db_path": "kagi-news.db",
+  "base_path": "",
   "categories": [
     { "name": "World", "file": "world.json", "translate": true },
     { "name": "Technology", "file": "tech.json", "translate": true },
