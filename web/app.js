@@ -9,10 +9,7 @@ const $tabs = document.getElementById('tabs');
 const $list = document.getElementById('list');
 const $detail = document.getElementById('detail');
 const $detailBody = document.getElementById('detail-body');
-const $refreshBtn = document.getElementById('refresh-btn');
-const $refreshState = document.getElementById('refresh-state');
 const $offline = document.getElementById('offline-banner');
-const $refreshArea = document.getElementById('refresh-area');
 
 // Service Worker からの裏更新結果。キャッシュ即返し（SWR）なので
 // オフラインかどうかはヘッダではなくメッセージで判断する
@@ -23,7 +20,6 @@ function updateOfflineBanner(batchTs) {
   if (batchTs) lastBatchTs = batchTs;
   if (!offline) {
     $offline.hidden = true;
-    $refreshArea.hidden = false;
     return;
   }
   let when = '';
@@ -37,7 +33,6 @@ function updateOfflineBanner(batchTs) {
     ? `オフライン: ${when} のデータを表示中`
     : 'オフライン: 保存済みのデータを表示中';
   $offline.hidden = false;
-  $refreshArea.hidden = true;
 }
 
 async function fetchJSON(url, opts) {
@@ -419,16 +414,51 @@ function stripTitleEcho(titleJa, summaryJa) {
   return summaryJa;
 }
 
-$refreshBtn.addEventListener('click', async () => {
-  $refreshBtn.disabled = true;
+// データが古ければサーバーに更新をかけ、完了を待って再描画する。
+// プル・トゥ・リフレッシュや再読み込みの1回の操作で「キャッシュ読み込み +
+// サーバー更新 + 再描画」が全部済むようにするための機構。毎日0:30の
+// スケジューラがあるので、ここは12時間以上古いデータの取りこぼし
+// （Kagi側の発行遅れ、Mac起床直後の起動など）を拾うのが役目。
+// サーバー側の二重実行は tryStartRefresh が弾き、再発火は30分に1回までに抑える
+const STALE_MS = 12 * 3600 * 1000;
+const AUTO_REFRESH_DAMP_MS = 30 * 60 * 1000;
+
+function newestBatchTs() {
+  let newest = 0;
+  for (const c of categories) if (c.batch_ts > newest) newest = c.batch_ts;
+  return newest;
+}
+
+async function autoRefreshIfStale() {
+  if (offline) return;
+  if (Date.now() - newestBatchTs() * 1000 < STALE_MS) return;
+  let last = 0;
+  try { last = Number(localStorage.getItem('kagi-auto-refreshed-at') || 0); } catch {}
+  if (Date.now() - last < AUTO_REFRESH_DAMP_MS) return;
+  try { localStorage.setItem('kagi-auto-refreshed-at', String(Date.now())); } catch {}
   try {
     await fetchJSON(apiUrl('refresh'), { method: 'POST' });
-  } catch (e) {
-    $refreshState.textContent = `失敗: ${e.message}`;
-  } finally {
-    $refreshBtn.disabled = false;
+  } catch {
+    return;
   }
-});
+  // status / categories は SW のキャッシュに捕まるので、ダミーのクエリで
+  // 素のネットワークに当てて進捗を見る。完了検出後の再描画は SWR の
+  // sw-fresh 経路に任せて収束させる
+  const deadline = Date.now() + 15 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 15000));
+    let state;
+    try {
+      state = (await fetchJSON(apiUrl('status') + `?t=${Date.now()}`)).state;
+    } catch {
+      return;
+    }
+    if (state === 'idle') {
+      refreshCurrentView();
+      return;
+    }
+  }
+}
 
 async function init() {
   try {
@@ -455,6 +485,7 @@ async function init() {
   history.replaceState({ view: 'list' }, '');
   history.pushState({ view: 'list' }, '');
   prewarmBatches();
+  autoRefreshIfStale();
 }
 
 // 未訪問カテゴリのバッチもキャッシュに取り込む。ニュースは1日1回の更新なので、
