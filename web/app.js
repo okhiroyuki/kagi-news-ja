@@ -92,6 +92,8 @@ function renderTabs() {
 async function showCategory(cat) {
   current = cat;
   currentIndex = -1;
+  // カテゴリ切替は履歴エントリを増やさず、今のエントリを一覧状態に差し替える
+  history.replaceState({ view: 'list' }, '');
   renderTabs();
   $detail.hidden = true;
   $list.hidden = false;
@@ -113,13 +115,14 @@ async function showCategory(cat) {
     src.className = 'src';
     src.textContent = `${topArticles(c, 1).map((a) => a.domain).join(', ')}・${(c.articles || []).length}記事`;
     li.appendChild(src);
-    li.addEventListener('click', () => showDetailAt(i));
+    li.addEventListener('click', () => openDetail(i));
     return li;
   }));
 }
 
+// 詳細の描画のみを行う（履歴操作は呼び出し側が担当）。
 // 詳細はカテゴリ内の記事を前後できる。端に着いたら一周する（次を読み続けられるように）
-function showDetailAt(i) {
+function renderDetail(i) {
   const n = currentClusters.length;
   if (n === 0) return;
   currentIndex = ((i % n) + n) % n;
@@ -184,10 +187,48 @@ function showDetailAt(i) {
   }
 }
 
+// 一覧から詳細へ入るときは履歴に積む。standalone のPWAは履歴が空のまま
+// 戻るジェスチャーを使うとアプリ自体が閉じてしまうため、
+// 詳細→一覧を「戻る」でたどれるようにしておく
+function openDetail(i) {
+  if (currentClusters.length === 0) return;
+  renderDetail(i);
+  history.pushState({ view: 'detail', index: currentIndex }, '');
+}
+
+// 詳細内の前後移動は今のエントリを差し替えるだけ。記事送りのたびに履歴が
+// 増え続けないようにする
+function showDetailAt(i) {
+  if (currentClusters.length === 0) return;
+  renderDetail(i);
+  history.replaceState({ view: 'detail', index: currentIndex }, '');
+}
+
 document.getElementById('back-btn').addEventListener('click', () => {
+  // 履歴に詳細のエントリがあるなら「戻る」で返す（履歴と表示を一致させる）
+  if (history.state && history.state.view === 'detail') {
+    history.back();
+  } else {
+    showListView();
+  }
+});
+
+// 履歴で一覧に戻るときの表示。一覧は再取得せず、隠していた分を出すだけ
+function showListView() {
   $detail.hidden = true;
   $list.hidden = false;
   currentIndex = -1;
+  renderTabs();
+}
+
+// 戻る・進むで表示を復元する。state が一覧（またはnull）なら一覧へ
+window.addEventListener('popstate', (e) => {
+  const s = e.state;
+  if (s && s.view === 'detail' && current) {
+    renderDetail(s.index);
+  } else {
+    showListView();
+  }
 });
 
 document.getElementById('prev-btn').addEventListener('click', () => showDetailAt(currentIndex - 1));
@@ -201,6 +242,12 @@ document.querySelector('main').addEventListener('touchstart', (e) => {
   touchX = e.touches[0].clientX;
   touchY = e.touches[0].clientY;
   tracking = true;
+}, { passive: true });
+
+// エッジからの戻るジェスチャーはシステムに取られ、touchend の代わりに
+// touchcancel が来る。ここで止めないと次の touchend が誤動作する
+document.querySelector('main').addEventListener('touchcancel', () => {
+  tracking = false;
 }, { passive: true });
 
 document.querySelector('main').addEventListener('touchend', (e) => {
@@ -267,6 +314,10 @@ async function init() {
   renderTabs();
   const first = categories[0];
   if (first) await showCategory(first);
+  // 常に1つ手前に履歴エントリを残す。一覧表示中に戻るジェスチャーをしても
+  // アプリが閉じず、同じ一覧に戻るだけになる
+  history.replaceState({ view: 'list' }, '');
+  history.pushState({ view: 'list' }, '');
 }
 
 init();
