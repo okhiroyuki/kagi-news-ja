@@ -101,6 +101,7 @@ async function refreshCurrentView() {
     return;
   }
   currentClusters = clusters;
+  loadReadSet();
   updateOfflineBanner(current.batch_ts);
   if ($detail.hidden) {
     renderList();
@@ -117,6 +118,50 @@ if ('serviceWorker' in navigator) {
 // 呼び出しはすべて相対パス。ページが /news/ 配下でもどの base path でも動く
 function apiUrl(path) {
   return 'api/' + path;
+}
+
+// 既読管理。localStorage にカテゴリ(file)ごとに「取得時の batch_ts と既読の
+// cluster_number の配列」を保存する。クラスタ番号はバッチ内の通し番号に
+// すぎないため、batch_ts とセットで持つ。バッチが更新されたら旧バッチの
+// 既読は当てにならないので捨てて、新バッチは未読から始める
+let readSet = new Set();
+
+const READ_KEY_PREFIX = 'kagi-read:';
+
+function saveReadSet() {
+  if (!current) return;
+  try {
+    localStorage.setItem(READ_KEY_PREFIX + current.file, JSON.stringify({
+      batch_ts: current.batch_ts,
+      read: [...readSet],
+    }));
+  } catch {}
+}
+
+function loadReadSet() {
+  readSet = new Set();
+  if (!current) return;
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(READ_KEY_PREFIX + current.file));
+  } catch {}
+  if (!saved || saved.batch_ts !== current.batch_ts) {
+    saveReadSet();
+    return;
+  }
+  readSet = new Set(saved.read || []);
+}
+
+function markRead(clusterNumber) {
+  if (readSet.has(clusterNumber)) return;
+  readSet.add(clusterNumber);
+  saveReadSet();
+}
+
+function toggleRead(clusterNumber) {
+  if (readSet.has(clusterNumber)) readSet.delete(clusterNumber);
+  else readSet.add(clusterNumber);
+  saveReadSet();
 }
 
 function topArticles(c, n) {
@@ -210,16 +255,21 @@ async function showCategory(cat) {
     return;
   }
   currentClusters = clusters;
+  loadReadSet();
   updateOfflineBanner(cat.batch_ts);
   renderList();
 }
 
 // 一覧の描画のみを行う（データ取得と履歴操作は呼び出し側が担当）。
-// SWRの裏更新後の再描画からも呼ぶ
+// SWRの裏更新後の再描画からも呼ぶ。各行の右端に既読トグルの丸チェックを置く
+// （Kagi News 本家と同じ配置）。既読行はタイトルが薄くなる
 function renderList() {
   $list.replaceChildren(...currentClusters.map((c, i) => {
     const li = document.createElement('li');
+    const isRead = readSet.has(c.cluster_number);
+    if (isRead) li.classList.add('is-read');
     const title = document.createElement('div');
+    title.className = 'title';
     title.textContent = c.translated ? c.title_ja : c.title;
     if (current.translate && !c.translated) {
       const tag = document.createElement('span');
@@ -232,6 +282,23 @@ function renderList() {
     src.className = 'src';
     src.textContent = `${topArticles(c, 1).map((a) => a.domain).join(', ')}・${(c.articles || []).length}記事`;
     li.appendChild(src);
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'read-toggle' + (isRead ? ' is-read' : '');
+    toggle.setAttribute('aria-label', isRead ? '既読を解除' : '既読にする');
+    toggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">'
+      + '<circle class="ring" cx="12" cy="12" r="10"/>'
+      + '<path class="check" d="M7.5 12.5l3 3 6-6.5"/></svg>';
+    toggle.addEventListener('click', (e) => {
+      // 行クリック（詳細を開く）と区別する
+      e.stopPropagation();
+      toggleRead(c.cluster_number);
+      const now = readSet.has(c.cluster_number);
+      li.classList.toggle('is-read', now);
+      toggle.classList.toggle('is-read', now);
+      toggle.setAttribute('aria-label', now ? '既読を解除' : '既読にする');
+    });
+    li.appendChild(toggle);
     li.addEventListener('click', () => openDetail(i));
     return li;
   }));
@@ -246,6 +313,8 @@ function renderDetail(i, keepScroll) {
   if (n === 0) return;
   currentIndex = ((i % n) + n) % n;
   const c = currentClusters[currentIndex];
+  // 開いた（送った）クラスタを既読にする。一覧へ戻るときに反映される
+  markRead(c.cluster_number);
   $list.hidden = true;
   $detail.hidden = false;
   if (!keepScroll) window.scrollTo({ top: 0 });
@@ -354,6 +423,7 @@ async function switchCategoryDetail(cat, index) {
   if (clusters.length === 0) return false;
   current = cat;
   currentClusters = clusters;
+  loadReadSet();
   updateOfflineBanner(cat.batch_ts);
   renderTabs();
   renderDetail(index);
@@ -370,12 +440,15 @@ document.getElementById('back-btn').addEventListener('click', () => {
   }
 });
 
-// 履歴で一覧に戻るときの表示。一覧は再取得せず、隠していた分を出すだけ
+// 履歴で一覧に戻るときの表示。一覧は再取得せず、詳細中に付けた既読を
+// 反映して描画し直す。オフラインの注意書きを消さないよう、データがある
+// ときだけ描画し直す
 function showListView() {
   $detail.hidden = true;
   $list.hidden = false;
   currentIndex = -1;
   renderTabs();
+  if (currentClusters.length > 0) renderList();
 }
 
 // 戻る・進むで表示を復元する。state が一覧（またはnull）なら一覧へ

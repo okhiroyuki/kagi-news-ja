@@ -64,10 +64,12 @@ const JAPAN_CLUSTERS = [
 ];
 
 // bootApp: DOM とスタブを用意して app.js を読み込み、init の完了を待つ。
-// 戻り値の calls には fetch の (url, opts) が記録される
-async function bootApp({ batchTs = FRESH_TS } = {}) {
+// 戻り値の calls には fetch の (url, opts) が記録される。
+// keepStorage は localStorage を消さずに起動し直すためのオプションで、
+// 既読データを引き継いだ状態でのバッチ更新・再起動の再現に使う
+async function bootApp({ batchTs = FRESH_TS, keepStorage = false } = {}) {
   document.body.innerHTML = FIXTURE;
-  localStorage.clear();
+  if (!keepStorage) localStorage.clear();
   window.scrollTo = vi.fn();
   // jsdom は scrollIntoView を実装していない
   Element.prototype.scrollIntoView = vi.fn();
@@ -256,6 +258,87 @@ describe('web/app.js', () => {
       expect(postRefreshCalls(calls).length).toBeGreaterThan(0);
     });
     expect(postRefreshCalls(calls)[0].url).toContain('api/refresh');
+  });
+
+  it('既読: 詳細を開くと既読になり、一覧に戻るとチェックが付く', async () => {
+    await bootApp();
+    const btn = $$('#list li')[0].querySelector('.read-toggle');
+    expect(btn).toBeTruthy();
+    expect(btn.classList.contains('is-read')).toBe(false);
+
+    $$('#list li')[0].click();
+    await vi.waitFor(() => {
+      expect($('#detail').hidden).toBe(false);
+    });
+    $('#back-btn').click();
+    await vi.waitFor(() => {
+      expect($('#list').hidden).toBe(false);
+    });
+    expect($$('#list li')[0].classList.contains('is-read')).toBe(true);
+    expect($$('#list li')[0].querySelector('.read-toggle.is-read')).toBeTruthy();
+    expect($$('#list li')[1].classList.contains('is-read')).toBe(false);
+    expect(JSON.parse(localStorage.getItem('kagi-read:world.json')).read).toEqual([1]);
+  });
+
+  it('既読トグル: 右端の丸チェックで既読/未読を切り替える。詳細は開かない', async () => {
+    await bootApp();
+    const btn = $$('#list li')[0].querySelector('.read-toggle');
+    btn.click();
+    await vi.waitFor(() => {
+      expect($$('#list li')[0].classList.contains('is-read')).toBe(true);
+    });
+    // stopPropagation の確認: 丸チェックのクリックでは詳細を開かない
+    expect($('#detail').hidden).toBe(true);
+    expect(btn.getAttribute('aria-label')).toBe('既読を解除');
+    expect(JSON.parse(localStorage.getItem('kagi-read:world.json')).read).toEqual([1]);
+
+    btn.click();
+    expect($$('#list li')[0].classList.contains('is-read')).toBe(false);
+    expect(btn.getAttribute('aria-label')).toBe('既読にする');
+    expect(JSON.parse(localStorage.getItem('kagi-read:world.json')).read).toEqual([]);
+  });
+
+  it('既読維持: 同じバッチなら再起動後も既読が残る', async () => {
+    await bootApp();
+    $$('#list li')[0].querySelector('.read-toggle').click();
+    expect(JSON.parse(localStorage.getItem('kagi-read:world.json'))).toEqual({
+      batch_ts: FRESH_TS,
+      read: [1],
+    });
+
+    await bootApp({ batchTs: FRESH_TS, keepStorage: true });
+    expect($$('#list li')[0].classList.contains('is-read')).toBe(true);
+    expect($$('#list li')[1].classList.contains('is-read')).toBe(false);
+  });
+
+  it('既読リセット: バッチが更新されると旧バッチの既読は破棄される', async () => {
+    await bootApp({ batchTs: FRESH_TS - 100 });
+    $$('#list li')[0].querySelector('.read-toggle').click();
+    expect($$('#list li')[0].classList.contains('is-read')).toBe(true);
+
+    await bootApp({ batchTs: FRESH_TS, keepStorage: true });
+    expect($$('#list li')[0].classList.contains('is-read')).toBe(false);
+    expect($$('#list li')[1].classList.contains('is-read')).toBe(false);
+    expect(JSON.parse(localStorage.getItem('kagi-read:world.json')).read).toEqual([]);
+  });
+
+  it('既読: 詳細内の記事送りでも既読になる', async () => {
+    await bootApp();
+    $$('#list li')[0].click();
+    await vi.waitFor(() => {
+      expect($('#detail').hidden).toBe(false);
+    });
+    keyArrow('ArrowRight');
+    await vi.waitFor(() => {
+      expect($('#detail-pos').textContent).toBe('2 / 2');
+    });
+    $('#back-btn').click();
+    await vi.waitFor(() => {
+      expect($('#list').hidden).toBe(false);
+    });
+    expect($$('#list li')[0].classList.contains('is-read')).toBe(true);
+    expect($$('#list li')[1].classList.contains('is-read')).toBe(true);
+    expect(JSON.parse(localStorage.getItem('kagi-read:world.json')).read).toEqual([1, 2]);
   });
 });
 
