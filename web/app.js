@@ -14,8 +14,8 @@ const $refreshState = document.getElementById('refresh-state');
 const $offline = document.getElementById('offline-banner');
 const $refreshArea = document.getElementById('refresh-area');
 
-// Service Worker が X-From-Cache を付けたらサーバーに届かず端末の
-// キャッシュで表示している状態。ヘッダは categories/batch の応答にだけ付く
+// Service Worker からの裏更新結果。キャッシュ即返し（SWR）なので
+// オフラインかどうかはヘッダではなくメッセージで判断する
 let offline = false;
 let lastBatchTs = 0;
 
@@ -43,12 +43,79 @@ function updateOfflineBanner(batchTs) {
 async function fetchJSON(url, opts) {
   const res = await fetch(url, opts);
   if (!res.ok) throw new Error(`${res.status} ${url}`);
-  const cached = res.headers.get('X-From-Cache') === '1';
-  if (cached !== offline) {
-    offline = cached;
-    updateOfflineBanner();
-  }
   return res.json();
+}
+
+// 裏更新が取れたときに表示中のデータを取り直す。prewarm の他カテゴリの
+// 通知では再描画しない
+let refreshTimer = 0;
+
+function onSwMessage(e) {
+  const d = e.data || {};
+  if (d.type !== 'sw-fresh' && d.type !== 'sw-stale') return;
+  const path = d.url ? new URL(d.url).pathname : '';
+  const currentPath = current ? `/api/batch/${encodeURIComponent(current.file)}` : '';
+  const relevant = path === '/api/categories' || path === currentPath;
+  const wasOffline = offline;
+  offline = d.type === 'sw-stale';
+  updateOfflineBanner();
+  if (!relevant) return;
+  if (offline && wasOffline) return;
+  if (!offline) {
+    clearTimeout(refreshTimer);
+    clearTimeout(probeTimer);
+    refreshTimer = setTimeout(() => { refreshCurrentView(); }, 300);
+  } else {
+    scheduleRecoveryProbe();
+  }
+}
+
+// オフライン判定のまま60秒ごとに categories を取りに行く。tailnet の到達性は
+// navigator.onLine に反映されないため、ページが fetch を起こして SW の裏更新を
+// 走らせ、成功（sw-fresh）でバナーが消える
+let probeTimer = 0;
+
+function scheduleRecoveryProbe() {
+  clearTimeout(probeTimer);
+  probeTimer = setTimeout(async () => {
+    try {
+      await fetchJSON(apiUrl('categories'));
+    } catch {}
+    if (offline) scheduleRecoveryProbe();
+  }, 60000);
+}
+
+// タブと表示中のカテゴリ（一覧または詳細）を最新データで描画し直す。
+// 詳細表示中は位置を保ったまま内容だけ差し替える
+async function refreshCurrentView() {
+  let cats;
+  try {
+    cats = await fetchJSON(apiUrl('categories'));
+  } catch {
+    return;
+  }
+  categories = cats;
+  renderTabs();
+  if (!current) return;
+  const fresh = categories.find((c) => c.file === current.file);
+  if (fresh) current = fresh;
+  let clusters;
+  try {
+    clusters = await fetchJSON(apiUrl(`batch/${encodeURIComponent(current.file)}`));
+  } catch {
+    return;
+  }
+  currentClusters = clusters;
+  updateOfflineBanner(current.batch_ts);
+  if ($detail.hidden) {
+    renderList();
+  } else {
+    renderDetail(Math.min(currentIndex, currentClusters.length - 1));
+  }
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', onSwMessage);
 }
 
 // 呼び出しはすべて相対パス。ページが /news/ 配下でもどの base path でも動く
@@ -148,7 +215,13 @@ async function showCategory(cat) {
   }
   currentClusters = clusters;
   updateOfflineBanner(cat.batch_ts);
-  $list.replaceChildren(...clusters.map((c, i) => {
+  renderList();
+}
+
+// 一覧の描画のみを行う（データ取得と履歴操作は呼び出し側が担当）。
+// SWRの裏更新後の再描画からも呼ぶ
+function renderList() {
+  $list.replaceChildren(...currentClusters.map((c, i) => {
     const li = document.createElement('li');
     const title = document.createElement('div');
     title.textContent = c.translated ? c.title_ja : c.title;

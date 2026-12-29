@@ -74,24 +74,42 @@ async function shellFetch(e) {
   return new Response('オフライン', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
 }
 
-// API の GET は network-first。Mac がスリープ・tailnet不通のときは
-// 接続エラーまで待たされるため短いタイムアウトを置く。
-// 成功したらキャッシュを差し替え、失敗したら端末のキャッシュで応答する。
-// workout-log の「/api/ をキャッシュしない」は端末ごとの同期データが前提の
-// 規律で、本アプリのニュースはサーバー生成の共有データなので GET に限り例外とする
+// API の GET は cache-first（stale-while-revalidate）。ニュースは1日1回更新なので
+// 表示をネットワークに待たせず、キャッシュを即返して裏で再取得する。
+// workout-log と同じ「起動・再読み込みはネットワークを待たない」方針。
+// 裏更新の結果は sw-fresh / sw-stale メッセージでページに伝える
 async function apiFetch(e) {
-  let res;
-  try {
-    res = await fetch(e.request, { signal: AbortSignal.timeout(4000) });
-  } catch {
-    const cached = await caches.match(e.request);
-    return cached ? withFromCache(cached) : new Response('オフライン', { status: 503 });
+  const cached = await caches.match(e.request);
+  if (!cached) {
+    try {
+      const res = await fetch(e.request, { signal: AbortSignal.timeout(4000) });
+      if (res.ok) {
+        const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put(e.request, copy));
+      }
+      return res;
+    } catch {
+      return new Response('オフライン', { status: 503 });
+    }
   }
-  if (res.ok) {
-    const copy = res.clone();
-    caches.open(CACHE).then((c) => c.put(e.request, copy));
-  }
-  return res;
+  e.waitUntil((async () => {
+    try {
+      const res = await fetch(e.request, { signal: AbortSignal.timeout(4000) });
+      if (!res.ok) return; // 5xx・404ではキャッシュを温め直さない
+      const copy = res.clone();
+      await caches.open(CACHE).then((c) => c.put(e.request, copy));
+      notifyClients({ type: 'sw-fresh', url: e.request.url });
+    } catch {
+      notifyClients({ type: 'sw-stale', url: e.request.url });
+    }
+  })());
+  return cached;
+}
+
+function notifyClients(msg) {
+  self.clients.matchAll({ includeUncontrolled: true }).then((cs) => {
+    for (const c of cs) c.postMessage(msg);
+  });
 }
 
 self.addEventListener('fetch', (e) => {
