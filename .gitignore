@@ -8,3 +8,4 @@
 /schema.json
 logs/
 *.lock
+node_modules/

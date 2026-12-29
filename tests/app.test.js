@@ -1,0 +1,259 @@
+import { describe, it, expect, vi } from 'vitest';
+
+// web/app.js はクラシックスクリプトで import 時に init() が走る。
+// そこで jsdom に最小限の DOM を用意し、fetch を URL ルーティングするスタブに
+// 差し替えた上でモジュールを読み込み直し、DOM で黒盒的に検証する
+
+const FIXTURE = `
+<main>
+  <nav id="tabs"></nav>
+  <ul id="list"></ul>
+  <section id="detail" hidden>
+    <div id="detail-pos"></div>
+    <button id="back-btn"></button>
+    <button id="prev-btn"></button>
+    <button id="next-btn"></button>
+    <div id="detail-body"></div>
+  </section>
+  <div id="offline-banner" hidden></div>
+</main>`;
+
+const FRESH_TS = Math.floor(Date.now() / 1000);
+const STALE_TS = FRESH_TS - 13 * 3600;
+
+const CATEGORIES = (batchTs) => [
+  { name: 'World', file: 'world.json', translate: true, batch_ts: batchTs },
+  { name: 'Japan', file: 'japan.json', translate: false, batch_ts: batchTs },
+];
+
+const WORLD_CLUSTERS = [
+  {
+    cluster_number: 1,
+    translated: true,
+    title: 'Original One',
+    title_ja: '翻訳見出し',
+    summary: 'Original summary [example.com#1] and [other.com#2].',
+    summary_ja: '翻訳見出し 翻訳本文 [example.com#1] つづき [other.com#2]',
+    articles: [
+      { title: 'A1', link: 'https://example.com/a1', domain: 'example.com', date: '2026-01-01' },
+      { title: 'B1', link: 'https://other.com/b1', domain: 'other.com', date: '2026-01-01' },
+    ],
+  },
+  {
+    cluster_number: 2,
+    translated: false,
+    title: 'Original Two',
+    summary: 'Two summary',
+    articles: [
+      { title: 'C1', link: 'https://news.com/c1', domain: 'news.com', date: '2026-01-01' },
+    ],
+  },
+];
+
+const JAPAN_CLUSTERS = [
+  {
+    cluster_number: 1,
+    translated: false,
+    title: '日本語の記事',
+    summary: '日本語の要約 [japan.com#1]',
+    articles: [
+      { title: 'J1', link: 'https://japan.com/j1', domain: 'japan.com', date: '2026-01-01' },
+    ],
+  },
+];
+
+// bootApp: DOM とスタブを用意して app.js を読み込み、init の完了を待つ。
+// 戻り値の calls には fetch の (url, opts) が記録される
+async function bootApp({ batchTs = FRESH_TS } = {}) {
+  document.body.innerHTML = FIXTURE;
+  localStorage.clear();
+  window.scrollTo = vi.fn();
+  // jsdom は scrollIntoView を実装していない
+  Element.prototype.scrollIntoView = vi.fn();
+  Object.defineProperty(navigator, 'serviceWorker', {
+    value: Object.assign(new EventTarget(), { register: vi.fn() }),
+    configurable: true,
+  });
+
+  const batches = { 'world.json': WORLD_CLUSTERS, 'japan.json': JAPAN_CLUSTERS };
+  const calls = [];
+  globalThis.fetch = vi.fn(async (url, opts) => {
+    calls.push({ url: String(url), opts });
+    const u = String(url);
+    if (u.includes('api/categories')) {
+      return { ok: true, json: async () => CATEGORIES(batchTs) };
+    }
+    const m = u.match(/api\/batch\/(.+)$/);
+    if (m) {
+      const file = decodeURIComponent(m[1]);
+      if (file in batches) return { ok: true, json: async () => batches[file] };
+      return { ok: false, json: async () => ({}) };
+    }
+    if (u.includes('api/status')) {
+      return { ok: true, json: async () => ({ state: 'idle', last_result: '' }) };
+    }
+    if (u.includes('api/refresh')) {
+      return { ok: true, json: async () => ({ state: 'started' }) };
+    }
+    return { ok: false, json: async () => ({}) };
+  });
+
+  vi.resetModules();
+  await import('../web/app.js');
+  await vi.waitFor(() => {
+    expect(document.getElementById('tabs').children.length).toBe(2);
+  });
+  return { calls };
+}
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+
+function swipe(pointerId, fromX, toX) {
+  const main = $('main');
+  const down = new Event('pointerdown');
+  Object.assign(down, { pointerType: 'touch', pointerId, clientX: fromX, clientY: 100 });
+  main.dispatchEvent(down);
+  const move = new Event('pointermove');
+  Object.assign(move, { pointerId, clientX: toX, clientY: 100 });
+  main.dispatchEvent(move);
+}
+
+function keyArrow(key) {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key }));
+}
+
+function postRefreshCalls(calls) {
+  return calls.filter((c) => c.url.includes('api/refresh') && c.opts?.method === 'POST');
+}
+
+describe('web/app.js', () => {
+  it('初期描画: タブと一覧が組み立てられ、ステールでないなら自動更新しない', async () => {
+    const { calls } = await bootApp();
+
+    const tabs = $$('#tabs button').map((b) => b.textContent);
+    expect(tabs).toEqual(['World', 'Japan']);
+
+    const items = $$('#list li');
+    expect(items).toHaveLength(2);
+    // 翻訳済みクラスタは日本語見出しを優先する
+    expect(items[0].querySelector('div').textContent).toBe('翻訳見出し');
+    // 未翻訳クラスタには未翻訳タグが付く
+    expect(items[1].querySelector('div').textContent).toContain('Original Two');
+    expect(items[1].querySelector('.untranslated')).toBeTruthy();
+    expect(items[1].querySelector('.src').textContent).toContain('news.com・1記事');
+
+    expect(postRefreshCalls(calls)).toHaveLength(0);
+  });
+
+  it('タブ切替: 翻訳しないカテゴリは原文をそのまま出す', async () => {
+    await bootApp();
+    $$('#tabs button')[1].click();
+    await vi.waitFor(() => {
+      expect($$('#list li')[0].querySelector('div').textContent).toBe('日本語の記事');
+    });
+    expect($$('#list li')[0].querySelector('.untranslated')).toBeNull();
+    expect($$('#list li')[0].querySelector('.src').textContent).toContain('japan.com・1記事');
+  });
+
+  it('詳細表示: 見出しエコーの除去と出典マーカーの脚注化', async () => {
+    await bootApp();
+    $$('#list li')[0].click();
+    await vi.waitFor(() => {
+      expect($('#detail').hidden).toBe(false);
+    });
+
+    expect($('#detail-pos').textContent).toBe('1 / 2');
+    expect($('#detail-body h2').textContent).toBe('翻訳見出し');
+
+    // summary の先頭から見出しの言い換え(タイトルエコー)が落ちている
+    const p = $('#detail-body .summary');
+    expect(p.textContent).toMatch(/^翻訳本文\s*1\s*つづき\s*2$/);
+
+    // 出典マーカーは番号付きの sup になり、解決できるものだけリンクを持つ
+    const refs = $$('#detail-body sup.ref');
+    expect(refs).toHaveLength(2);
+    expect(refs[0].querySelector('a').getAttribute('href')).toBe('https://example.com/a1');
+    expect(refs[0].title).toBe('example.com');
+    expect(refs[1].querySelector('a').getAttribute('href')).toBeNull();
+    expect(refs[1].title).toBe('other.com');
+
+    // 元記事リンクと英語要約の折りたたみ
+    const sources = $$('#detail-body .sources a');
+    expect(sources[0].getAttribute('href')).toBe('https://example.com/a1');
+    expect(sources[0].textContent).toBe('example.com: A1');
+    const raw = $('#detail-body .raw-english');
+    expect(raw).toBeTruthy();
+    expect(raw.querySelector('.summary').textContent).toContain('[example.com#1]');
+  });
+
+  it('記事送り: 詳細内で前後し、端を超えると隣カテゴリへ移る', async () => {
+    await bootApp();
+    $$('#list li')[0].click();
+    await vi.waitFor(() => {
+      expect($('#detail').hidden).toBe(false);
+    });
+
+    keyArrow('ArrowRight');
+    await vi.waitFor(() => {
+      expect($('#detail-pos').textContent).toBe('2 / 2');
+    });
+
+    // World の末尾から右送り → Japan の先頭へ
+    keyArrow('ArrowRight');
+    await vi.waitFor(() => {
+      expect($('#detail-pos').textContent).toBe('1 / 1');
+    });
+    expect($('#detail-body h2').textContent).toBe('日本語の記事');
+
+    // Japan の先頭から左送り → World の末尾へ戻る
+    keyArrow('ArrowLeft');
+    await vi.waitFor(() => {
+      expect($('#detail-pos').textContent).toBe('2 / 2');
+    });
+    expect($('#detail-body h2').textContent).toBe('Original Two');
+  });
+
+  it('スワイプ: 一覧での左スワイプで次のカテゴリへ切替る', async () => {
+    await bootApp();
+    swipe(7, 200, 110);
+    await vi.waitFor(() => {
+      expect($$('#list li')[0].querySelector('div').textContent).toBe('日本語の記事');
+    });
+    // 切替後のタブは移動先がアクティブになる
+    expect($('#tabs .active').textContent).toBe('Japan');
+  });
+
+  it('オフラインバナー: sw-stale で表示され sw-fresh で消える', async () => {
+    await bootApp();
+    const sw = navigator.serviceWorker;
+    sw.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'sw-stale', url: 'https://x.test/api/batch/world.json' },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect($('#offline-banner').hidden).toBe(false);
+    });
+    expect($('#offline-banner').textContent).toContain('オフライン');
+
+    sw.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'sw-fresh', url: 'https://x.test/api/batch/world.json' },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect($('#offline-banner').hidden).toBe(true);
+    });
+  });
+
+  it('自動更新: データが12時間以上古いと api/refresh を POST する', async () => {
+    // 完了待ちの進捗ポーリングは 15 秒間隔のため待たず、POST されたことだけを
+    // 確認して終わる(背景のタイマーはテスト終了後に破棄される)
+    const { calls } = await bootApp({ batchTs: STALE_TS });
+    await vi.waitFor(() => {
+      expect(postRefreshCalls(calls).length).toBeGreaterThan(0);
+    });
+    expect(postRefreshCalls(calls)[0].url).toContain('api/refresh');
+  });
+});

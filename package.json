@@ -1,0 +1,26 @@
+{
+  "name": "kagi-news-ja",
+  "version": "1.0.0",
+  "description": "Kagi News を Mac 上で取得し、Apple Intelligence（Foundation Models）のローカル LLM で英日翻訳して、tailnet 内のスマホから PWA として読む、個人ユースのツールです。Kagi News は 1 日 1 回（正午 UTC 頃）更新されるため（[Kagi News 公式ドキュメント](https://help.kagi.com/kagi/news)）、このツールも 1 日 1 回、その更新直後に取得と翻訳を行います。",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/okhiroyuki/kagi-news-ja.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/okhiroyuki/kagi-news-ja/issues"
+  },
+  "homepage": "https://github.com/okhiroyuki/kagi-news-ja#readme",
+  "devDependencies": {
+    "jsdom": "^31.3.0",
+    "vitest": "^5.1.2"
+  },
+  "private": true
+}
