@@ -3,7 +3,7 @@
 # として読むため、[tools].go は go.mod の `go` ディレクティブと揃えておく。
 [tools]
 go = "1.27"
-node = "26"
+node = "v26.15.1"
 
 [tasks.test]
 description = "Go とフロントの両テストを実行する"
