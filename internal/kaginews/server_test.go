@@ -1,4 +1,4 @@
-package main
+package kaginews
 
 import (
 	"io"
@@ -24,7 +24,7 @@ func newTestServer(t *testing.T, basePath string) *httptest.Server {
 			{Name: "Japan", File: "japan.json", Translate: false},
 		},
 	}
-	ts := httptest.NewServer(newServer(cfg, store))
+	ts := httptest.NewServer(NewServer(cfg, store))
 	t.Cleanup(ts.Close)
 	return ts
 }

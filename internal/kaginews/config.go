@@ -1,9 +1,10 @@
-package main
+package kaginews
 
 import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // Category is one entry of config.json.
@@ -41,4 +42,17 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s has no categories", path)
 	}
 	return &cfg, nil
+}
+
+// ResolveDBPath resolves a relative database path against the executable
+// directory so that launchd's working directory does not matter.
+func ResolveDBPath(cfg *Config) string {
+	if filepath.IsAbs(cfg.DBPath) {
+		return cfg.DBPath
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return cfg.DBPath
+	}
+	return filepath.Join(filepath.Dir(exe), cfg.DBPath)
 }

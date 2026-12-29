@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
 
-// web/app.js はクラシックスクリプトで import 時に init() が走る。
+// internal/kaginews/web/app.js はクラシックスクリプトで import 時に init() が走る。
 // そこで jsdom に最小限の DOM を用意し、fetch を URL ルーティングするスタブに
 // 差し替えた上でモジュールを読み込み直し、DOM で黒盒的に検証する
 
@@ -102,7 +102,7 @@ async function bootApp({ batchTs = FRESH_TS, keepStorage = false } = {}) {
   });
 
   vi.resetModules();
-  await import('../web/app.js');
+  await import('../internal/kaginews/web/app.js');
   await vi.waitFor(() => {
     expect(document.getElementById('tabs').children.length).toBe(2);
   });
@@ -130,7 +130,7 @@ function postRefreshCalls(calls) {
   return calls.filter((c) => c.url.includes('api/refresh') && c.opts?.method === 'POST');
 }
 
-describe('web/app.js', () => {
+describe('internal/kaginews/web/app.js', () => {
   it('初期描画: タブと一覧が組み立てられ、ステールでないなら自動更新しない', async () => {
     const { calls } = await bootApp();
 
@@ -346,7 +346,7 @@ describe('リグレッションの留め金', () => {
   it('main は touch-action: pan-y を宣言する(無いと実機でスワイプが全滅する)', () => {
     // jsdom の合成イベントはブラウザのジェスチャー奪取を再現しないため、
     // pointer スワイプの前提となるこの宣言の有無を CSS で直接断言する
-    const css = readFileSync('web/style.css', 'utf8');
+    const css = readFileSync('internal/kaginews/web/style.css', 'utf8');
     const mainBlock = css.match(/main\s*\{([^}]*)\}/);
     expect(mainBlock).toBeTruthy();
     expect(mainBlock[1]).toMatch(/touch-action:\s*pan-y/);

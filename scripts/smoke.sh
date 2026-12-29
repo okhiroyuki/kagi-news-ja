@@ -5,7 +5,7 @@
 #           CI とローカルの事前確認用。本体側で KAGI_NEWS_NO_REFRESH を効かせる
 #           ため、news.kagi.com への取得も fm CLI への翻訳も行わない。
 # deployed: AGENTS.md の反映確認手順を自動化する。稼働中サーバーの /static/ 応答を
-#           ディスクの web/ と比較し、再ビルド漏れ・launchd 未再登録を検知する。
+#           ディスクの internal/kaginews/web/ と比較し、再ビルド漏れ・launchd 未再登録を検知する。
 #
 # 使い方: scripts/smoke.sh [boot|deployed] [ポート]
 #   boot     の既定ポートは 18438（SMOKE_PORT で上書き可）
@@ -26,7 +26,7 @@ boot() {
   trap cleanup EXIT INT TERM
 
   echo "smoke(boot): building..."
-  go build -o "$TMP/kagi-news-ja-server" .
+  go build -o "$TMP/kagi-news-ja-server" ./cmd/kagi-news-ja
   cat > "$TMP/config.json" <<EOF
 {"port": $PORT, "db_path": "$TMP/kagi-news.db", "categories": [{"name": "world", "file": "world.json", "translate": false}]}
 EOF
@@ -71,17 +71,18 @@ deployed() {
   BASE="http://127.0.0.1:$PORT"
   echo "smoke(deployed): checking running server on :$PORT"
 
-  # ディスクの web/ が稼働中サーバーに反映されているかを 1 ファイルずつ比較する。
+  # ディスクの PWA ファイルが稼働中サーバーに反映されているかを 1 ファイルずつ比較する。
   # AGENTS.md の「ディスクのファイルではなく稼働中サーバーの応答で確認する」手順
   TMPBODY="$(mktemp "${TMPDIR:-/tmp}/kagi-news-body.XXXXXX")"
   trap 'rm -f "$TMPBODY"' EXIT INT TERM
+  WEBDIR="internal/kaginews/web"
   for FILE in index.html app.js style.css sw.js manifest.json; do
     curl -fsS "$BASE/static/$FILE" > "$TMPBODY"
-    if ! cmp -s "$TMPBODY" "web/$FILE"; then
-      echo "smoke(deployed): /static/$FILE differs from web/$FILE (rebuild or launchd reload missed)" >&2
+    if ! cmp -s "$TMPBODY" "$WEBDIR/$FILE"; then
+      echo "smoke(deployed): /static/$FILE differs from $WEBDIR/$FILE (rebuild or launchd reload missed)" >&2
       exit 1
     fi
-    echo "ok: /static/$FILE matches web/$FILE"
+    echo "ok: /static/$FILE matches $WEBDIR/$FILE"
   done
 
   BODY="$(curl -fsS "$BASE/api/categories")"

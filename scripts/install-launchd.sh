@@ -23,7 +23,7 @@ echo "building into $RUNDIR..."
 mkdir -p "$RUNDIR" "$LOGDIR"
 # ランタイム側へ直接ビルドする。理由: 実行中のバイナリを cp で上書きすると、
 # macOS がそのファイルからの新規 exec をコード署名検証に失敗させて黙って kill する
-go build -o "$RUNDIR/kagi-news-ja-server" .
+go build -o "$RUNDIR/kagi-news-ja-server" ./cmd/kagi-news-ja
 # 署名状態が壊れた場合（実行中ファイルの上書きなど）に備えてアドホック再署名する。
 # 罪のない新規ビルドでも配置先によって exec が黙って kill される事例があった
 codesign -s - -f "$RUNDIR/kagi-news-ja-server" >/dev/null

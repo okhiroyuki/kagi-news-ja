@@ -1,4 +1,4 @@
-package main
+package kaginews
 
 import (
 	"os"
@@ -10,7 +10,7 @@ import (
 // server's manual refresh). The returned release function must be called when
 // the run finishes; an error result means another run holds the lock.
 func refreshLock(cfg *Config) (func(), error) {
-	path := resolveDBPath(cfg) + ".lock"
+	path := ResolveDBPath(cfg) + ".lock"
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err

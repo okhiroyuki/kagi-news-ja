@@ -1,4 +1,4 @@
-package main
+package kaginews
 
 import (
 	"context"
@@ -22,7 +22,7 @@ type server struct {
 	lastResult string
 }
 
-func newServer(cfg *Config, store *Store) *server {
+func NewServer(cfg *Config, store *Store) *server {
 	trans, err := NewFMTranslator()
 	if err != nil {
 		log.Fatalf("translator: %v", err)
@@ -125,18 +125,18 @@ func (s *server) tryStartRefresh() bool {
 			s.refreshing = false
 			s.refreshMu.Unlock()
 		}()
-		s.lastResult = runRefresh(s.cfg, s.store)
+		s.lastResult = RunRefresh(s.cfg, s.store)
 	}()
 	return true
 }
 
-// startRefreshScheduler runs the daily refresh inside the resident server,
+// StartRefreshScheduler runs the daily refresh inside the resident server,
 // replacing the former dedicated launchd agent. It runs once on startup as
 // catch-up (idempotent, same as the old agent's RunAtLoad), then every day at
 // 0:30 local time, matching the Kagi News update cadence (around noon UTC).
 // KAGI_NEWS_NO_REFRESH が設定されているときは両方ともスキップする。スモーク
 // 確認（scripts/smoke.sh）やCIで、ネットワークなしに起動だけを検証するため。
-func (s *server) startRefreshScheduler() {
+func (s *server) StartRefreshScheduler() {
 	if os.Getenv("KAGI_NEWS_NO_REFRESH") != "" {
 		log.Printf("KAGI_NEWS_NO_REFRESH is set; skipping startup and scheduled refresh")
 		return
@@ -174,14 +174,14 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = enc.Encode(v)
 }
 
-// runRefresh fetches every configured category and translates what is new.
+// RunRefresh fetches every configured category and translates what is new.
 // It is used by the server's /api/refresh endpoint and by `server -refresh`
 // (the launchd one-shot mode).
 //
 // Translation is not tied to new batches: when a batch is unchanged, any
 // clusters the translator failed on earlier are retried, so one bad run does
 // not leave holes in the news.
-func runRefresh(cfg *Config, store *Store) string {
+func RunRefresh(cfg *Config, store *Store) string {
 	release, err := refreshLock(cfg)
 	if err != nil {
 		return "another refresh is already running"
