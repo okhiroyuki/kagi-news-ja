@@ -113,6 +113,17 @@ ON CONFLICT(category) DO UPDATE SET batch_id = excluded.batch_id`,
 	return batchID, tx.Commit()
 }
 
+// LatestBatchID returns the id of the latest stored batch for a category,
+// or 0 when nothing is stored yet.
+func (s *Store) LatestBatchID(category string) (int64, error) {
+	var id int64
+	err := s.db.QueryRow(`SELECT batch_id FROM latest WHERE category = ?`, category).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return id, err
+}
+
 // UntranslatedCluster is a cluster waiting for translation.
 type UntranslatedCluster struct {
 	ID      int64

@@ -7,3 +7,4 @@
 .DS_Store
 /schema.json
 logs/
+*.lock

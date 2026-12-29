@@ -64,23 +64,59 @@ type fmOutput struct {
 
 // Translate runs one `fm respond` invocation. The on-device model is slow
 // (~10s per cluster), so callers should run translations sequentially.
+// Transient failures (model eviction, memory pressure) are retried up to
+// 3 times with a short backoff.
 func (t *FMTranslator) Translate(ctx context.Context, title, summary string) (string, string, error) {
 	prompt := "TITLE: " + title + "\n\nSUMMARY:\n" + summary
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if attempt > 1 {
+			select {
+			case <-ctx.Done():
+				return "", "", fmt.Errorf("fm respond: canceled: %w", ctx.Err())
+			case <-time.After(backoff(attempt)):
+			}
+		}
+		titleJa, summaryJa, err := t.tryOnce(ctx, prompt)
+		if err == nil {
+			return titleJa, summaryJa, nil
+		}
+		if ctx.Err() != nil {
+			return "", "", err
+		}
+		lastErr = err
+	}
+	return "", "", lastErr
+}
+
+func backoff(attempt int) time.Duration {
+	if attempt <= 2 {
+		return 2 * time.Second
+	}
+	return 5 * time.Second
+}
+
+func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
+	var stderr strings.Builder
 	cmd := exec.CommandContext(cctx, "fm", "respond",
 		"--no-stream",
 		"--schema", t.schemaPath,
 		"-i", translateInstructions,
 	)
 	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		if ctx.Err() == nil {
-			return "", "", fmt.Errorf("fm respond: %w", err)
+		if cctx.Err() != nil {
+			return "", "", fmt.Errorf("fm respond: timed out or canceled")
 		}
-		return "", "", fmt.Errorf("fm respond: timed out or canceled")
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return "", "", fmt.Errorf("fm respond: %w: %s", err, msg)
+		}
+		return "", "", fmt.Errorf("fm respond: %w", err)
 	}
 	var parsed fmOutput
 	if err := json.Unmarshal(out, &parsed); err != nil {

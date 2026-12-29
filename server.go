@@ -122,7 +122,16 @@ func writeJSON(w http.ResponseWriter, v any) {
 // runRefresh fetches every configured category and translates what is new.
 // It is used by the server's /api/refresh endpoint and by `server -refresh`
 // (the launchd one-shot mode).
+//
+// Translation is not tied to new batches: when a batch is unchanged, any
+// clusters the translator failed on earlier are retried, so one bad run does
+// not leave holes in the news.
 func runRefresh(cfg *Config, store *Store) string {
+	release, err := refreshLock(cfg)
+	if err != nil {
+		return "another refresh is already running"
+	}
+	defer release()
 	trans, err := NewFMTranslator()
 	if err != nil {
 		return fmt.Sprintf("translator init: %v", err)
@@ -136,50 +145,79 @@ func runRefresh(cfg *Config, store *Store) string {
 			continue
 		}
 		prevTs, _ := store.LatestBatchTimestamp(cat.File)
+		batchID, err := store.LatestBatchID(cat.File)
+		if err != nil {
+			report = append(report, fmt.Sprintf("%s: db error: %v", cat.Name, err))
+			continue
+		}
 		if prevTs == batch.Timestamp {
 			report = append(report, fmt.Sprintf("%s: unchanged (ts=%d)", cat.Name, batch.Timestamp))
-			continue
-		}
-		batchID, err := store.InsertBatch(cat.File, batch, raws)
-		if err != nil {
-			report = append(report, fmt.Sprintf("%s: store error: %v", cat.Name, err))
-			continue
-		}
-		if batchID == 0 {
-			report = append(report, fmt.Sprintf("%s: unchanged (ts=%d)", cat.Name, batch.Timestamp))
-			continue
-		}
-		if !cat.Translate {
-			report = append(report, fmt.Sprintf("%s: new batch (%d clusters, no translation)", cat.Name, len(batch.Clusters)))
-			continue
-		}
-		n := 0
-		for {
-			pending, err := store.UntranslatedClusters(batchID)
+		} else {
+			inserted, err := store.InsertBatch(cat.File, batch, raws)
 			if err != nil {
-				report = append(report, fmt.Sprintf("%s: list error: %v", cat.Name, err))
-				break
+				report = append(report, fmt.Sprintf("%s: store error: %v", cat.Name, err))
+				continue
 			}
-			if len(pending) == 0 {
-				break
+			if inserted == 0 { // already stored by a concurrent run
+				batchID, _ = store.LatestBatchID(cat.File)
+				report = append(report, fmt.Sprintf("%s: unchanged (ts=%d)", cat.Name, batch.Timestamp))
+			} else {
+				batchID = inserted
+				if !cat.Translate {
+					report = append(report, fmt.Sprintf("%s: new batch (%d clusters, no translation)", cat.Name, len(batch.Clusters)))
+					continue
+				}
 			}
-			c := pending[0]
-			titleJa, summaryJa, err := trans.Translate(context.Background(), c.Title, c.Summary)
-			if err != nil {
-				report = append(report, fmt.Sprintf("%s: translate error (cluster %s): %v", cat.Name, truncate(c.Title, 40), err))
-				break
-			}
-			if err := store.MarkTranslated(c.ID, titleJa, summaryJa); err != nil {
-				report = append(report, fmt.Sprintf("%s: save error: %v", cat.Name, err))
-				break
-			}
-			n++
 		}
-		report = append(report, fmt.Sprintf("%s: new batch, translated %d/%d clusters", cat.Name, n, len(batch.Clusters)))
+		if !cat.Translate || batchID == 0 {
+			continue
+		}
+		n, fails := translatePending(store, trans, batchID)
+		if fails > 0 {
+			report = append(report, fmt.Sprintf("%s: translated %d clusters, %d failures (retried next run)", cat.Name, n, fails))
+		} else {
+			report = append(report, fmt.Sprintf("%s: translated %d clusters", cat.Name, n))
+		}
 	}
 	out := fmt.Sprintf("refresh done in %s: %s", time.Since(start).Round(time.Second), join(report, "; "))
 	log.Print(out)
 	return out
+}
+
+// translatePending translates untranslated clusters of a batch in display
+// order. It stops the category after 3 consecutive failures to avoid burning
+// time on a broken model state, and leaves those clusters for the next run.
+func translatePending(store *Store, trans Translator, batchID int64) (translated, failures int) {
+	consecutive := 0
+	for {
+		pending, err := store.UntranslatedClusters(batchID)
+		if err != nil {
+			log.Printf("list pending: %v", err)
+			return translated, failures
+		}
+		if len(pending) == 0 {
+			return translated, failures
+		}
+		c := pending[0]
+		titleJa, summaryJa, err := trans.Translate(context.Background(), c.Title, c.Summary)
+		if err != nil {
+			failures++
+			consecutive++
+			log.Printf("translate (cluster %s): %v", truncate(c.Title, 40), err)
+			if consecutive >= 3 {
+				log.Printf("3 consecutive failures, stopping this category")
+				return translated, failures
+			}
+			continue
+		}
+		consecutive = 0
+		if err := store.MarkTranslated(c.ID, titleJa, summaryJa); err != nil {
+			log.Printf("save translation (cluster %s): %v", truncate(c.Title, 40), err)
+			failures++
+			continue
+		}
+		translated++
+	}
 }
 
 func truncate(s string, n int) string {

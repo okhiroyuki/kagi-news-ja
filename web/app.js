@@ -29,6 +29,8 @@ function renderTabs() {
     b.addEventListener('click', () => showCategory(cat));
     return b;
   }));
+  const active = $tabs.querySelector('.active');
+  if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 async function showCategory(cat) {
@@ -115,6 +117,40 @@ document.getElementById('back-btn').addEventListener('click', () => {
   $detail.hidden = true;
   $list.hidden = false;
 });
+
+// 左右スワイプでカテゴリを切り替える（Android の PWA での操作を想定）。
+// 縦スクロールと区別するため、横成分が縦成分の2倍以上かつ60px超のときだけ反応する
+let touchX = 0, touchY = 0, tracking = false;
+document.querySelector('main').addEventListener('touchstart', (e) => {
+  if (e.touches.length !== 1 || !$detail.hidden) return;
+  touchX = e.touches[0].clientX;
+  touchY = e.touches[0].clientY;
+  tracking = true;
+}, { passive: true });
+
+document.querySelector('main').addEventListener('touchend', (e) => {
+  if (!tracking) return;
+  tracking = false;
+  const dx = e.changedTouches[0].clientX - touchX;
+  const dy = e.changedTouches[0].clientY - touchY;
+  if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 2) return;
+  const next = neighborCategory(dx < 0 ? 1 : -1);
+  if (next) showCategory(next);
+}, { passive: true });
+
+// Mac での検証用に ←/→ キーでもカテゴリを切り替えられるようにする
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  if (!$detail.hidden) return;
+  const next = neighborCategory(e.key === 'ArrowRight' ? 1 : -1);
+  if (next) showCategory(next);
+});
+
+function neighborCategory(step) {
+  const idx = categories.findIndex((c) => current && c.file === current.file);
+  if (idx < 0) return null;
+  return categories[idx + step] || null;
+}
 
 $refreshBtn.addEventListener('click', async () => {
   $refreshBtn.disabled = true;
