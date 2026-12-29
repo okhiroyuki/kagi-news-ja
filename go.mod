@@ -1,6 +1,6 @@
 module github.com/okhiroyuki/kagi-news-ja
 
-go 1.27
+go 1.27.5
 
 require modernc.org/sqlite v1.41.0
 
