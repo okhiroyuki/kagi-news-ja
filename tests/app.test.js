@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
 
 // web/app.js はクラシックスクリプトで import 時に init() が走る。
@@ -255,5 +256,32 @@ describe('web/app.js', () => {
       expect(postRefreshCalls(calls).length).toBeGreaterThan(0);
     });
     expect(postRefreshCalls(calls)[0].url).toContain('api/refresh');
+  });
+});
+
+describe('リグレッションの留め金', () => {
+  it('main は touch-action: pan-y を宣言する(無いと実機でスワイプが全滅する)', () => {
+    // jsdom の合成イベントはブラウザのジェスチャー奪取を再現しないため、
+    // pointer スワイプの前提となるこの宣言の有無を CSS で直接断言する
+    const css = readFileSync('web/style.css', 'utf8');
+    const mainBlock = css.match(/main\s*\{([^}]*)\}/);
+    expect(mainBlock).toBeTruthy();
+    expect(mainBlock[1]).toMatch(/touch-action:\s*pan-y/);
+  });
+
+  it('pointercancel でスワイプ追跡が解除され、後続の move で発動しない', async () => {
+    await bootApp();
+    const main = $('main');
+    const down = new Event('pointerdown');
+    Object.assign(down, { pointerType: 'touch', pointerId: 9, clientX: 200, clientY: 100 });
+    main.dispatchEvent(down);
+    main.dispatchEvent(new Event('pointercancel'));
+    // cancel 後に同じ pointerId の move が来ても無視される(ネイティブスクロールに
+    // 取られた後の残骸イベントで誤発動しない)
+    const move = new Event('pointermove');
+    Object.assign(move, { pointerId: 9, clientX: 110, clientY: 100 });
+    main.dispatchEvent(move);
+    await new Promise((r) => setTimeout(r, 0));
+    expect($$('#list li')[0].querySelector('div').textContent).toBe('翻訳見出し');
   });
 });
