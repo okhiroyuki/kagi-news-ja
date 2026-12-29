@@ -86,12 +86,18 @@ ON CONFLICT(category, batch_ts) DO NOTHING`,
 	if err != nil {
 		return 0, err
 	}
-	batchID, err := res.LastInsertId()
+	// conflict で 1 行も入らなかったときは no-op。LastInsertId は conflict 時に
+	// 直前の rowid を返すことがあるため、行数で判定する
+	affected, err := res.RowsAffected()
 	if err != nil {
 		return 0, err
 	}
-	if batchID == 0 { // conflict: batch already stored
+	if affected == 0 { // conflict: batch already stored
 		return 0, nil
+	}
+	batchID, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
 	}
 	for i, c := range batch.Clusters {
 		raw := ""
@@ -162,13 +168,13 @@ SET title_ja = ?, summary_ja = ?, translated_at = ? WHERE id = ?`,
 
 // ClusterView is one cluster as served to the UI.
 type ClusterView struct {
-	ClusterNumber int       `json:"cluster_number"`
-	Title         string    `json:"title"`
-	TitleJa       string    `json:"title_ja"`
-	Summary       string    `json:"summary"`
-	SummaryJa     string    `json:"summary_ja"`
-	Translated    bool      `json:"translated"`
-	Articles      []Article `json:"articles"`
+	ClusterNumber int             `json:"cluster_number"`
+	Title         string          `json:"title"`
+	TitleJa       string          `json:"title_ja"`
+	Summary       string          `json:"summary"`
+	SummaryJa     string          `json:"summary_ja"`
+	Translated    bool            `json:"translated"`
+	Articles      []Article       `json:"articles"`
 	Raw           json.RawMessage `json:"-"`
 }
 
