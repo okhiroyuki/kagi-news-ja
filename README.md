@@ -30,7 +30,7 @@ Kagi News を Mac 上で取得し、Apple Intelligence（Foundation Models）の
 
 `scripts/install-launchd.sh` を実行すると、常駐サーバー 1 プロセスが launchd に登録されます。サーバーは起動直後に 1 回、その後は毎日 0:30（ローカル時刻）に取得と翻訳を実行します。実行時刻の理由: Kagi News の更新は正午 UTC 頃に始まり、翌日の更新まで内容が変わらないため、深夜の実行でも同じバッチを翻訳できます。
 
-実行バイナリ・config・DB・ログは `~/Library/Application Support/kagi-news-ja/` に置かれます。理由: launchd から `~/Documents` 下のバイナリを直接起動すると、macOS の書類フォルダアクセス許可（TCC）でプロセスが無言でブロックされることがあるためです。`config.json` を変えたら install スクリプトを再実行すると反映されます。
+実行バイナリ・config・DB・ログは `~/Library/Application Support/kagi-news-ja/` に置かれます。理由: launchd から `~/Documents` 下のバイナリを直接起動すると、macOS の書類フォルダアクセス許可（TCC）でプロセスが無言でブロックされることがあるためです。`config.json` を変えたら install スクリプトを再実行すると反映されます。`web/` 配下の PWA 側の変更も `go:embed` でバイナリに埋め込まれるため、同様に install スクリプトの再実行で反映します。
 
 更新実行は冪等です。取得したバッチの timestamp が前回と同じなら何もせず終了するため、Mac がスリープして実行時刻を逃しても、起床後の実行で取りこぼしなく回収できます。
 
