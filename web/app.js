@@ -22,6 +22,43 @@ function topArticles(c, n) {
   return (c.articles || []).slice(0, n);
 }
 
+// [domain#n] 形式の出典マーカーを、そのドメインの n 番目の元記事へのリンクに
+// 置き換えて描画する。解決できるマーカーがなければプレーンテキストのまま出す
+const MARKER_RE = /\[([A-Za-z0-9.\-]+)#(\d+)\]/g;
+
+function resolveMarkerLink(articles, domain, n) {
+  let count = 0;
+  for (const a of articles || []) {
+    if (a.domain === domain) {
+      count++;
+      if (count === Number(n)) return a.link;
+    }
+  }
+  return null;
+}
+
+function appendRichText(el, text, articles) {
+  MARKER_RE.lastIndex = 0;
+  let last = 0;
+  let m;
+  while ((m = MARKER_RE.exec(text)) !== null) {
+    if (m.index > last) {
+      el.appendChild(document.createTextNode(text.slice(last, m.index)));
+    }
+    const a = document.createElement('a');
+    a.textContent = m[1];
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    const href = resolveMarkerLink(articles, m[1], m[2]);
+    if (href) a.href = href;
+    el.appendChild(a);
+    last = MARKER_RE.lastIndex;
+  }
+  if (last < text.length) {
+    el.appendChild(document.createTextNode(text.slice(last)));
+  }
+}
+
 function renderTabs() {
   $tabs.replaceChildren(...categories.map((cat) => {
     const b = document.createElement('button');
@@ -48,7 +85,7 @@ async function showCategory(cat) {
     const li = document.createElement('li');
     const title = document.createElement('div');
     title.textContent = c.translated ? c.title_ja : c.title;
-    if (!c.translated) {
+    if (current.translate && !c.translated) {
       const tag = document.createElement('span');
       tag.className = 'untranslated';
       tag.textContent = '未翻訳';
@@ -77,21 +114,27 @@ function showDetailAt(i) {
   $detailBody.replaceChildren();
 
   const h2 = document.createElement('h2');
-  h2.textContent = c.translated ? c.title_ja : c.title;
+  h2.textContent = current.translate && c.translated ? c.title_ja : c.title;
   $detailBody.appendChild(h2);
 
-  if (c.translated) {
+  if (current.translate && c.translated) {
     const p = document.createElement('div');
     p.className = 'summary';
-    p.textContent = c.summary_ja;
+    appendRichText(p, c.summary_ja, c.articles);
     $detailBody.appendChild(p);
-  } else {
+  } else if (current.translate) {
     const note = document.createElement('p');
     note.textContent = 'この記事はまだ翻訳されていません（英語で表示中）。';
     $detailBody.appendChild(note);
     const p = document.createElement('div');
     p.className = 'summary';
-    p.textContent = c.summary;
+    appendRichText(p, c.summary, c.articles);
+    $detailBody.appendChild(p);
+  } else {
+    // 翻訳しないカテゴリ（日本語で書かれている）は要約をそのまま出す
+    const p = document.createElement('div');
+    p.className = 'summary';
+    appendRichText(p, c.summary, c.articles);
     $detailBody.appendChild(p);
   }
 
