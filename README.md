@@ -21,8 +21,8 @@ Kagi News を Mac 上で取得し、Apple Intelligence（Foundation Models）の
 
 1. `go build -o kagi-news-ja-server .` でビルドする
 2. `./kagi-news-ja-server` でサーバーを起動する（`http://127.0.0.1:8438`）
-3. `tailscale serve --bg --set-path=/news 8438` で tailnet の `/news` パスに公開する。理由: PWA のホーム画面追加は HTTPS が必要なため。同じノードの root パス（`/`）は他のアプリ（例: workout-log）が使っているので、パスを分ける
-4. スマホのブラウザで `https://<Mac名>.<tailnet名>.ts.net/news/` を開き、ホーム画面に追加する
+3. `tailscale serve --bg --https=8443 8438` で別ポートの HTTPS として公開する。理由: PWA のホーム画面追加は HTTPS が必要なため。Android Chrome は PWA を origin 単位で扱うので、同じノードの root（443、例: workout-log）にパス違いで追加すると別アプリとして認識されない。ポート違いは別 origin になるため、ここでは 8443 を使う
+4. スマホのブラウザで `https://<Mac名>.<tailnet名>.ts.net:8443/` を開き、ホーム画面に追加する
 
 初回の取得と翻訳は `./kagi-news-ja-server -refresh` で手動実行できます（初期カテゴリ 7 つで約 10 分かかります）。
 
