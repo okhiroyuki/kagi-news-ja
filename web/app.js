@@ -11,10 +11,43 @@ const $detail = document.getElementById('detail');
 const $detailBody = document.getElementById('detail-body');
 const $refreshBtn = document.getElementById('refresh-btn');
 const $refreshState = document.getElementById('refresh-state');
+const $offline = document.getElementById('offline-banner');
+const $refreshArea = document.getElementById('refresh-area');
+
+// Service Worker が X-From-Cache を付けたらサーバーに届かず端末の
+// キャッシュで表示している状態。ヘッダは categories/batch の応答にだけ付く
+let offline = false;
+let lastBatchTs = 0;
+
+function updateOfflineBanner(batchTs) {
+  if (batchTs) lastBatchTs = batchTs;
+  if (!offline) {
+    $offline.hidden = true;
+    $refreshArea.hidden = false;
+    return;
+  }
+  let when = '';
+  if (lastBatchTs) {
+    when = new Date(lastBatchTs * 1000).toLocaleString('ja-JP', {
+      year: 'numeric', month: 'numeric', day: 'numeric',
+      hour: 'numeric', minute: '2-digit',
+    });
+  }
+  $offline.textContent = when
+    ? `オフライン: ${when} のデータを表示中`
+    : 'オフライン: 保存済みのデータを表示中';
+  $offline.hidden = false;
+  $refreshArea.hidden = true;
+}
 
 async function fetchJSON(url, opts) {
   const res = await fetch(url, opts);
   if (!res.ok) throw new Error(`${res.status} ${url}`);
+  const cached = res.headers.get('X-From-Cache') === '1';
+  if (cached !== offline) {
+    offline = cached;
+    updateOfflineBanner();
+  }
   return res.json();
 }
 
@@ -98,8 +131,23 @@ async function showCategory(cat) {
   $detail.hidden = true;
   $list.hidden = false;
   $list.replaceChildren();
-  const clusters = await fetchJSON(apiUrl(`batch/${encodeURIComponent(cat.file)}`));
+  let clusters;
+  try {
+    clusters = await fetchJSON(apiUrl(`batch/${encodeURIComponent(cat.file)}`));
+  } catch (e) {
+    // オフラインで未保存のカテゴリに切り替えたときの表示
+    currentClusters = [];
+    updateOfflineBanner();
+    $list.replaceChildren(...[`${cat.name} はオフラインで表示できるデータがまだありません`].map((msg) => {
+      const li = document.createElement('li');
+      li.className = 'offline-note';
+      li.textContent = msg;
+      return li;
+    }));
+    return;
+  }
   currentClusters = clusters;
+  updateOfflineBanner(cat.batch_ts);
   $list.replaceChildren(...clusters.map((c, i) => {
     const li = document.createElement('li');
     const title = document.createElement('div');
