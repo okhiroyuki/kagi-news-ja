@@ -98,7 +98,9 @@ func backoff(attempt int) time.Duration {
 }
 
 func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, string, error) {
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	// 正常な翻訳は 15 秒程度で終わる。ハングした場合は 90 秒で打ち切って
+	// リトライに進む（3 分だと 1 クラスタの失敗で 9 分を消す）
+	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
 	var stderr strings.Builder

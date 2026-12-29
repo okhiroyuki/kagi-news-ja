@@ -185,20 +185,18 @@ func runRefresh(cfg *Config, store *Store) string {
 }
 
 // translatePending translates untranslated clusters of a batch in display
-// order. It stops the category after 3 consecutive failures to avoid burning
-// time on a broken model state, and leaves those clusters for the next run.
+// order. The list is snapshotted first so that a failed cluster does not
+// block the rest of the category: failures are left for the next run.
+// It stops after 3 consecutive failures to avoid burning time on a broken
+// model state.
 func translatePending(store *Store, trans Translator, batchID int64) (translated, failures int) {
+	pending, err := store.UntranslatedClusters(batchID)
+	if err != nil {
+		log.Printf("list pending: %v", err)
+		return 0, 0
+	}
 	consecutive := 0
-	for {
-		pending, err := store.UntranslatedClusters(batchID)
-		if err != nil {
-			log.Printf("list pending: %v", err)
-			return translated, failures
-		}
-		if len(pending) == 0 {
-			return translated, failures
-		}
-		c := pending[0]
+	for _, c := range pending {
 		titleJa, summaryJa, err := trans.Translate(context.Background(), c.Title, c.Summary)
 		if err != nil {
 			failures++
@@ -218,6 +216,7 @@ func translatePending(store *Store, trans Translator, batchID int64) (translated
 		}
 		translated++
 	}
+	return translated, failures
 }
 
 func truncate(s string, n int) string {
