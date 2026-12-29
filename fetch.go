@@ -23,17 +23,17 @@ type Article struct {
 // KagiCluster is the subset of a cluster we rely on. The full JSON is stored
 // verbatim in the database.
 type KagiCluster struct {
-	ClusterNumber int      `json:"cluster_number"`
-	Title         string   `json:"title"`
-	ShortSummary  string   `json:"short_summary"`
+	ClusterNumber int       `json:"cluster_number"`
+	Title         string    `json:"title"`
+	ShortSummary  string    `json:"short_summary"`
 	Articles      []Article `json:"articles"`
 }
 
 // KagiBatch is one category file's payload.
 type KagiBatch struct {
-	Category string        `json:"category"`
-	Timestamp int64        `json:"timestamp"`
-	Clusters []KagiCluster `json:"clusters"`
+	Category  string        `json:"category"`
+	Timestamp int64         `json:"timestamp"`
+	Clusters  []KagiCluster `json:"clusters"`
 }
 
 var httpClient = &http.Client{Timeout: 30 * time.Second}

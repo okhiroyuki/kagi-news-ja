@@ -1,0 +1,145 @@
+package main
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func openTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := OpenDB(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("OpenDB: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func sampleBatch(ts int64) *KagiBatch {
+	return &KagiBatch{
+		Category:  "world",
+		Timestamp: ts,
+		Clusters: []KagiCluster{
+			{ClusterNumber: 1, Title: "T1", ShortSummary: "S1", Articles: []Article{
+				{Title: "a", Link: "https://x.example/1", Domain: "x.example", Date: "2026-01-01"},
+			}},
+			{ClusterNumber: 2, Title: "T2", ShortSummary: "S2"},
+		},
+	}
+}
+
+func TestStoreEmptyState(t *testing.T) {
+	s := openTestStore(t)
+	if ts, err := s.LatestBatchTimestamp("world"); err != nil || ts != 0 {
+		t.Errorf("LatestBatchTimestamp on empty store = %d, %v; want 0, nil", ts, err)
+	}
+	clusters, id, err := s.LatestClusters("world")
+	if err != nil || clusters != nil || id != 0 {
+		t.Errorf("LatestClusters on empty store = %v, %d, %v; want nil, 0, nil", clusters, id, err)
+	}
+}
+
+func TestStoreInsertAndReadBack(t *testing.T) {
+	s := openTestStore(t)
+	batch := sampleBatch(1700000000)
+	raws := []string{`{"cluster_number":1,"title":"T1","short_summary":"S1","articles":[{"title":"a","link":"https://x.example/1","domain":"x.example","date":"2026-01-01"}]}`}
+
+	if id, err := s.InsertBatch("world", batch, raws); err != nil || id == 0 {
+		t.Fatalf("InsertBatch = %d, %v; want id > 0", id, err)
+	}
+	if ts, err := s.LatestBatchTimestamp("world"); err != nil || ts != 1700000000 {
+		t.Errorf("LatestBatchTimestamp = %d, %v; want 1700000000", ts, err)
+	}
+	clusters, _, err := s.LatestClusters("world")
+	if err != nil {
+		t.Fatalf("LatestClusters: %v", err)
+	}
+	if len(clusters) != 2 {
+		t.Fatalf("want 2 clusters, got %d", len(clusters))
+	}
+	first := clusters[0]
+	if first.ClusterNumber != 1 || first.Title != "T1" || first.TitleJa != "" || first.Translated {
+		t.Errorf("unexpected first view: %+v", first)
+	}
+	// raw から記事一覧が復元されること
+	if len(first.Articles) != 1 || first.Articles[0].Domain != "x.example" {
+		t.Errorf("articles not parsed from raw: %+v", first.Articles)
+	}
+}
+
+func TestStoreInsertBatchIsIdempotent(t *testing.T) {
+	s := openTestStore(t)
+	if id, err := s.InsertBatch("world", sampleBatch(1700000000), nil); err != nil || id == 0 {
+		t.Fatalf("first InsertBatch = %d, %v", id, err)
+	}
+	// 同一 (category, batch_ts) の再挿入は no-op になること
+	id, err := s.InsertBatch("world", sampleBatch(1700000000), nil)
+	if err != nil {
+		t.Fatalf("second InsertBatch: %v", err)
+	}
+	if id != 0 {
+		t.Errorf("re-insert returned id %d, want 0 (no-op)", id)
+	}
+	clusters, _, err := s.LatestClusters("world")
+	if err != nil || len(clusters) != 2 {
+		t.Fatalf("clusters after re-insert = %d, %v; want 2", len(clusters), err)
+	}
+	if clusters[0].Title != "T1" {
+		t.Errorf("original cluster overwritten: %q", clusters[0].Title)
+	}
+}
+
+func TestStoreNewBatchSupersedesLatest(t *testing.T) {
+	s := openTestStore(t)
+	if id, err := s.InsertBatch("world", sampleBatch(1700000000), nil); err != nil || id == 0 {
+		t.Fatalf("first InsertBatch = %d, %v", id, err)
+	}
+	newer := sampleBatch(1700086400)
+	newer.Clusters = newer.Clusters[:1] // 1 クラスタだけの新しいバッチ
+	if id, err := s.InsertBatch("world", newer, nil); err != nil || id == 0 {
+		t.Fatalf("second InsertBatch = %d, %v", id, err)
+	}
+	if ts, err := s.LatestBatchTimestamp("world"); err != nil || ts != 1700086400 {
+		t.Errorf("LatestBatchTimestamp = %d, %v; want 1700086400", ts, err)
+	}
+	clusters, batchID, err := s.LatestClusters("world")
+	if err != nil || len(clusters) != 1 {
+		t.Fatalf("LatestClusters = %d clusters, %v; want 1", len(clusters), err)
+	}
+	// 未翻訳列挙は最新バッチに限られる(旧バッチの未翻訳を含まない)
+	pending, err := s.UntranslatedClusters(batchID)
+	if err != nil || len(pending) != 1 {
+		t.Errorf("UntranslatedClusters = %d, %v; want 1", len(pending), err)
+	}
+	if n, err := s.PendingCount("world"); err != nil || n != 1 {
+		t.Errorf("PendingCount = %d, %v; want 1", n, err)
+	}
+}
+
+func TestStoreMarkTranslated(t *testing.T) {
+	s := openTestStore(t)
+	if id, err := s.InsertBatch("world", sampleBatch(1700000000), nil); err != nil || id == 0 {
+		t.Fatalf("InsertBatch = %d, %v", id, err)
+	}
+	pending, err := s.UntranslatedClusters(1)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("UntranslatedClusters = %d, %v; want 2", len(pending), err)
+	}
+	if err := s.MarkTranslated(pending[0].ID, "タイトル1", "要約1"); err != nil {
+		t.Fatalf("MarkTranslated: %v", err)
+	}
+	clusters, _, err := s.LatestClusters("world")
+	if err != nil || len(clusters) != 2 {
+		t.Fatalf("LatestClusters = %d, %v", len(clusters), err)
+	}
+	if !clusters[0].Translated || clusters[0].TitleJa != "タイトル1" || clusters[0].SummaryJa != "要約1" {
+		t.Errorf("translated view not reflected: %+v", clusters[0])
+	}
+	if clusters[1].Translated {
+		t.Errorf("cluster 2 should be untranslated")
+	}
+	// 未翻訳は残り 1 件になる
+	if n, err := s.PendingCount("world"); err != nil || n != 1 {
+		t.Errorf("PendingCount = %d, %v; want 1", n, err)
+	}
+}
