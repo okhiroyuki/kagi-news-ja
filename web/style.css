@@ -1,0 +1,97 @@
+:root {
+  --bg: #f5f5f7;
+  --card: #ffffff;
+  --text: #1d1d1f;
+  --muted: #6e6e73;
+  --accent: #0a66c2;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+  overscroll-behavior: none;
+}
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  background: var(--bg);
+}
+
+h1 { font-size: 18px; margin: 0; }
+
+#refresh-btn {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 18px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+}
+#refresh-btn:disabled { opacity: .5; }
+#refresh-state { margin-left: 8px; font-size: 12px; color: var(--muted); }
+
+#tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 12px 10px;
+  background: var(--bg);
+  position: sticky;
+  top: 44px;
+  z-index: 1;
+}
+#tabs button {
+  flex: 0 0 auto;
+  padding: 6px 14px;
+  border: 1px solid #d2d2d7;
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 14px;
+}
+#tabs button.active { background: var(--text); color: #fff; border-color: var(--text); }
+
+main { padding: 0 12px calc(24px + env(safe-area-inset-bottom)); }
+
+#list { list-style: none; margin: 0; padding: 0; }
+#list li {
+  margin: 8px 0;
+  padding: 12px 14px;
+  background: var(--card);
+  border-radius: 12px;
+  cursor: pointer;
+}
+#list .untranslated { font-size: 11px; color: #b25000; margin-left: 6px; }
+#list .src { font-size: 12px; color: var(--muted); }
+
+#detail {
+  background: var(--card);
+  border-radius: 12px;
+  padding: 16px;
+}
+#back-btn {
+  padding: 6px 12px;
+  border: 1px solid #d2d2d7;
+  border-radius: 16px;
+  background: var(--card);
+  font-size: 14px;
+  margin-bottom: 12px;
+}
+#detail h2 { font-size: 20px; line-height: 1.4; margin: 4px 0 12px; }
+#detail .summary { white-space: pre-wrap; }
+#detail .sources { margin-top: 16px; }
+#detail .sources a { display: block; font-size: 14px; color: var(--accent); overflow-wrap: anywhere; }
+#detail .raw-english { margin-top: 16px; }
+#detail .raw-english summary { font-size: 14px; color: var(--muted); cursor: pointer; }

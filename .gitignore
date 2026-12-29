@@ -1,0 +1,9 @@
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+/kagi-news-ja-server
+/kagi-news-ja
+.DS_Store
+/schema.json
+logs/

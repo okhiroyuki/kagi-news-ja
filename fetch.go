@@ -1,0 +1,72 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+const newsBaseURL = "https://news.kagi.com/"
+
+// Article is one original news link inside a cluster.
+type Article struct {
+	Title  string `json:"title"`
+	Link   string `json:"link"`
+	Domain string `json:"domain"`
+	Date   string `json:"date"`
+}
+
+// KagiCluster is the subset of a cluster we rely on. The full JSON is stored
+// verbatim in the database.
+type KagiCluster struct {
+	ClusterNumber int      `json:"cluster_number"`
+	Title         string   `json:"title"`
+	ShortSummary  string   `json:"short_summary"`
+	Articles      []Article `json:"articles"`
+}
+
+// KagiBatch is one category file's payload.
+type KagiBatch struct {
+	Category string        `json:"category"`
+	Timestamp int64        `json:"timestamp"`
+	Clusters []KagiCluster `json:"clusters"`
+}
+
+var httpClient = &http.Client{Timeout: 30 * time.Second}
+
+// FetchBatch downloads and parses one category file. It returns the parsed
+// batch and each cluster's verbatim JSON for storage.
+func FetchBatch(file string) (*KagiBatch, []string, error) {
+	resp, err := httpClient.Get(newsBaseURL + file)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get %s: %w", file, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, fmt.Errorf("get %s: status %d", file, resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", file, err)
+	}
+	var batch KagiBatch
+	if err := json.Unmarshal(body, &batch); err != nil {
+		return nil, nil, fmt.Errorf("parse %s: %w", file, err)
+	}
+	if batch.Timestamp == 0 || len(batch.Clusters) == 0 {
+		return nil, nil, fmt.Errorf("%s: empty batch (ts=%d, clusters=%d)", file, batch.Timestamp, len(batch.Clusters))
+	}
+	var raws struct {
+		Clusters []json.RawMessage `json:"clusters"`
+	}
+	if err := json.Unmarshal(body, &raws); err != nil || len(raws.Clusters) != len(batch.Clusters) {
+		return nil, nil, fmt.Errorf("parse %s: cluster raw JSON mismatch", file)
+	}
+	out := make([]string, len(raws.Clusters))
+	for i, r := range raws.Clusters {
+		out[i] = string(r)
+	}
+	return &batch, out, nil
+}
