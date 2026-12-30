@@ -22,13 +22,13 @@ type Translator interface {
 
 // ErrRefused indicates a permanent refusal by the primary model (e.g. the
 // on-device Apple Foundation Model declining sensitive news content).
-// Retrying cannot succeed, so callers use it to switch to a fallback
-// translator instead of burning retries.
+// Retrying cannot succeed, so the two-pass runner hands the cluster to the
+// fallback translator instead.
 var ErrRefused = errors.New("model refused to answer")
 
-// ErrTimeout marks a primary-model attempt that hit its time limit. Some
-// content makes the FM time out on every retry, so after the retries are
-// exhausted the chain falls back on this too.
+// ErrTimeout marks an attempt that hit its time limit. Some content makes
+// the FM time out repeatedly, so the two-pass runner hands such clusters to
+// the fallback translator.
 var ErrTimeout = errors.New("model timed out")
 
 // ErrInvalidOutput marks a "successful" model response that is not a usable
@@ -89,51 +89,23 @@ type fmOutput struct {
 
 // Translate runs one `fm respond` invocation. The on-device model is slow
 // (~10s per cluster), so callers should run translations sequentially.
-// Transient failures (model eviction, memory pressure) are retried up to
-// 3 times with a short backoff.
+// There is no retry: a local model either translates or it does not, and
+// failed clusters are simply picked up again by the next sweep.
 func (t *FMTranslator) Translate(ctx context.Context, title, summary string) (string, string, error) {
 	prompt := "TITLE: " + title + "\n\nSUMMARY:\n" + summary
-	var lastErr error
-	for attempt := 1; attempt <= 3; attempt++ {
-		if attempt > 1 {
-			select {
-			case <-ctx.Done():
-				return "", "", fmt.Errorf("fm respond: canceled: %w", ctx.Err())
-			case <-time.After(backoff(attempt)):
-			}
-		}
-		titleJa, summaryJa, err := t.tryOnce(ctx, prompt)
-		if err == nil {
-			return titleJa, summaryJa, nil
-		}
-		// 恒久拒否・無効出力は再試行で変わらない。リトライを潰さず
-		// 呼び出し元にフォールバックの機会を渡す
-		if errors.Is(err, ErrRefused) || errors.Is(err, ErrInvalidOutput) {
-			return "", "", err
-		}
-		if ctx.Err() != nil {
-			return "", "", err
-		}
-		lastErr = err
-	}
-	return "", "", lastErr
+	return t.tryOnce(ctx, prompt)
 }
 
-// backoff はリトライ間隔。テストが待ち時間をゼロ近くに短縮できるよう変数にしている
-var backoff = func(attempt int) time.Duration {
-	if attempt <= 2 {
-		return 2 * time.Second
-	}
-	return 5 * time.Second
-}
-
-// fmAttemptTimeout は 1 回の試行の上限。テストが短縮できるよう変数にしている
-var fmAttemptTimeout = 90 * time.Second
+// fmAttemptTimeout は 1 回の試行の上限。テストが短縮できるよう変数にしている。
+// 正常な翻訳は 15 秒程度で終わるため 45 秒あれば十分な余地があり、ハングし
+// たときの待ち時間を短くする。フォールバックがある設定では、タイムアウトし
+// たクラスタは同じ実行内のフェーズ 2 で Ollama が拾う
+var fmAttemptTimeout = 45 * time.Second
 
 func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, string, error) {
 	// 正常な翻訳は 15 秒程度で終わる。ハングした場合は fmAttemptTimeout
-	// （既定 90 秒）で打ち切ってリトライに進む（3 分だと 1 クラスタの
-	// 失敗で 9 分を消す）
+	// （既定 45 秒）で打ち切る。失敗クラスタはリトライせず、次回の掃除
+	// ループ（1 時間ごと）に委ねる
 	cctx, cancel := context.WithTimeout(ctx, fmAttemptTimeout)
 	defer cancel()
 
@@ -186,6 +158,12 @@ type OllamaTranslator struct {
 	client *http.Client
 }
 
+// Unloader is implemented by translators that hold resources (a loaded local
+// model) and can release them on request.
+type Unloader interface {
+	Unload(ctx context.Context) error
+}
+
 // NewOllamaTranslator returns a ready translator for the given Ollama server.
 func NewOllamaTranslator(url, model string) *OllamaTranslator {
 	return &OllamaTranslator{
@@ -210,14 +188,21 @@ type ollamaMessage struct {
 
 type ollamaOptions struct {
 	Temperature float64 `json:"temperature"`
+	// NumPredict は生成トークン数の上限。見出しと要約は短文なので十分な
+	// 上限であり、モデルの暴走生成が CPU を食い潰すのを防ぐ
+	NumPredict int `json:"num_predict,omitempty"`
 }
+
+// ollamaNumPredict は 1 リクエストの生成トークン上限。
+const ollamaNumPredict = 512
 
 type ollamaChatResponse struct {
 	Message ollamaMessage `json:"message"`
 }
 
-// Translate posts one chat request. Transient failures (server restarting,
-// model being reloaded) are retried up to 3 times with the shared backoff.
+// Translate posts one chat request. There is no retry: a local model either
+// translates or it does not, and failed clusters are picked up again by the
+// next sweep.
 func (t *OllamaTranslator) Translate(ctx context.Context, title, summary string) (string, string, error) {
 	body := ollamaChatRequest{
 		Model: t.model,
@@ -227,31 +212,13 @@ func (t *OllamaTranslator) Translate(ctx context.Context, title, summary string)
 		},
 		Stream:  false,
 		Format:  json.RawMessage(fmSchema),
-		Options: ollamaOptions{Temperature: 0.2},
+		Options: ollamaOptions{Temperature: 0.2, NumPredict: ollamaNumPredict},
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return "", "", fmt.Errorf("ollama chat: %w", err)
 	}
-	var lastErr error
-	for attempt := 1; attempt <= 3; attempt++ {
-		if attempt > 1 {
-			select {
-			case <-ctx.Done():
-				return "", "", fmt.Errorf("ollama chat: canceled: %w", ctx.Err())
-			case <-time.After(backoff(attempt)):
-			}
-		}
-		titleJa, summaryJa, err := t.tryOnce(ctx, payload)
-		if err == nil {
-			return titleJa, summaryJa, nil
-		}
-		if ctx.Err() != nil {
-			return "", "", err
-		}
-		lastErr = err
-	}
-	return "", "", lastErr
+	return t.tryOnce(ctx, payload)
 }
 
 func (t *OllamaTranslator) tryOnce(ctx context.Context, payload []byte) (string, string, error) {
@@ -287,6 +254,32 @@ func (t *OllamaTranslator) tryOnce(ctx context.Context, payload []byte) (string,
 	return title, summary, nil
 }
 
+// Unload asks Ollama to evict the model from memory immediately. Ollama
+// would otherwise keep the model resident for its idle timeout (5 minutes by
+// default) after the last request, which wastes memory for most of the day
+// when translation runs only a few times per day.
+func (t *OllamaTranslator) Unload(ctx context.Context) error {
+	body, err := json.Marshal(map[string]any{"model": t.model, "keep_alive": 0})
+	if err != nil {
+		return fmt.Errorf("ollama unload: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url+"/api/generate", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("ollama unload: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("ollama unload: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("ollama unload: http %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // validateTranslation treats an empty or non-Japanese output as a failed
 // translation (ErrInvalidOutput). Saving it would leave a cluster that is
 // marked translated yet still shows English or blank, and the untranslated
@@ -319,44 +312,30 @@ func normalizeBrackets(s string) string {
 	return strings.NewReplacer("［", "[", "］", "]").Replace(s)
 }
 
-// ChainTranslator tries the primary translator and falls back when the
-// primary hits a permanent failure: a refusal, timeouts on every retry, or
-// an invalid output (empty or English echo). Any other primary error is
-// passed through unchanged, leaving the cluster for the next refresh run.
-type ChainTranslator struct {
-	primary  Translator
-	fallback Translator
+// TranslatorPair holds the two translators of a refresh run: the on-device
+// Apple FM as primary, plus an optional fallback translator (the configured
+// Ollama model) for clusters the primary failed on. The fallback runs as a
+// second pass, only after the primary pass has gone through every cluster,
+// so the two models never compete for CPU and memory.
+type TranslatorPair struct {
+	Primary  Translator
+	Fallback Translator // nil disables the second pass
 }
 
-func NewChainTranslator(primary, fallback Translator) *ChainTranslator {
-	return &ChainTranslator{primary: primary, fallback: fallback}
-}
-
-func (t *ChainTranslator) Translate(ctx context.Context, title, summary string) (string, string, error) {
-	titleJa, summaryJa, err := t.primary.Translate(ctx, title, summary)
-	if err == nil || !shouldFallback(err) {
-		return titleJa, summaryJa, err
-	}
-	return t.fallback.Translate(ctx, title, summary)
-}
-
-// shouldFallback reports whether a primary error is a permanent failure the
-// fallback has a chance of resolving.
-func shouldFallback(err error) bool {
-	return errors.Is(err, ErrRefused) || errors.Is(err, ErrTimeout) || errors.Is(err, ErrInvalidOutput)
-}
-
-// NewTranslatorForConfig builds the translator used by refresh and backfill:
-// the on-device Apple FM as primary, plus the configured Ollama model as a
-// fallback for content the FM permanently refuses. An empty ollama_model
+// NewTranslatorForConfig builds the translator pair used by refresh and
+// backfill: the on-device Apple FM as primary, plus the configured Ollama
+// model as a fallback for clusters the FM failed on. An empty ollama_model
 // keeps the FM-only behavior.
-func NewTranslatorForConfig(cfg *Config) (Translator, error) {
+func NewTranslatorForConfig(cfg *Config) (*TranslatorPair, error) {
 	primary, err := NewFMTranslator()
 	if err != nil {
 		return nil, err
 	}
 	if cfg.OllamaModel == "" {
-		return primary, nil
+		return &TranslatorPair{Primary: primary}, nil
 	}
-	return NewChainTranslator(primary, NewOllamaTranslator(cfg.OllamaURL, cfg.OllamaModel)), nil
+	return &TranslatorPair{
+		Primary:  primary,
+		Fallback: NewOllamaTranslator(cfg.OllamaURL, cfg.OllamaModel),
+	}, nil
 }

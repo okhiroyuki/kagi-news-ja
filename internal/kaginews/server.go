@@ -16,18 +16,18 @@ import (
 type server struct {
 	cfg        *Config
 	store      *Store
-	trans      Translator
+	trans      *TranslatorPair
 	refreshMu  sync.Mutex
 	refreshing bool
 	lastResult string
 }
 
 func NewServer(cfg *Config, store *Store) *server {
-	trans, err := NewTranslatorForConfig(cfg)
+	pair, err := NewTranslatorForConfig(cfg)
 	if err != nil {
 		log.Fatalf("translator: %v", err)
 	}
-	return &server{cfg: cfg, store: store, trans: trans}
+	return &server{cfg: cfg, store: store, trans: pair}
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +226,8 @@ func writeJSON(w http.ResponseWriter, v any) {
 //
 // Translation is not tied to new batches: when a batch is unchanged, any
 // clusters the translator failed on earlier are retried, so one bad run does
-// not leave holes in the news.
+// not leave holes in the news. A failed cluster is never retried inside one
+// run; it waits for the next run instead.
 func RunRefresh(cfg *Config, store *Store) string {
 	release, err := refreshLock(cfg)
 	if err != nil {
@@ -273,19 +274,15 @@ func RunRefresh(cfg *Config, store *Store) string {
 		if !cat.Translate || batchID == 0 {
 			continue
 		}
-		n, fails := translatePending(store, trans, batchID)
-		if fails > 0 {
-			report = append(report, fmt.Sprintf("%s: translated %d clusters, %d failures (retried next run)", cat.Name, n, fails))
-		} else {
-			report = append(report, fmt.Sprintf("%s: translated %d clusters", cat.Name, n))
-		}
+		n, fails, viaFb := translatePending(store, trans, batchID)
+		report = append(report, fmt.Sprintf("%s: %s", cat.Name, translateReportLine(n, viaFb, fails)))
 	}
 	// 旧バッチに残った未翻訳は最新バッチの処理対象外なので、ここで
 	// 巻き取る。新バッチの到着で「次の実行で再試行」が失われるのを防ぐ
 	exclude := untranslatedExclude(cfg)
-	caught, caughtFails := translateCatchUp(store, trans, exclude, catchUpLimit)
+	caught, caughtFails, caughtViaFb := translateCatchUp(store, trans, exclude, catchUpLimit)
 	if caught > 0 || caughtFails > 0 {
-		report = append(report, fmt.Sprintf("leftovers: translated %d clusters, %d failures", caught, caughtFails))
+		report = append(report, fmt.Sprintf("leftovers: %s", translateReportLine(caught, caughtViaFb, caughtFails)))
 	}
 	out := fmt.Sprintf("refresh done in %s: %s", time.Since(start).Round(time.Second), join(report, "; "))
 	log.Print(out)
@@ -309,12 +306,138 @@ func untranslatedExclude(cfg *Config) []string {
 // daily run indefinitely. The rest stays for the next run.
 const catchUpLimit = 20
 
+// maxConsecutiveFailures は最終失敗が連続したときの打ち切り回数。壊れた
+// モデル状態（CLI がない、Ollama が落ちている等）に 1 実行の時間を溶かさ
+// ないための保険である
+const maxConsecutiveFailures = 3
+
+// translateRun は 2 フェーズで翻訳する。
+//
+// フェーズ 1 で primary が全クラスタを 1 回ずつ試し、失敗したものは退避す
+// る。primary の試行がすべて終わってから、フェーズ 2 で fallback が退避分
+// を 1 回ずつ試す。どちらの翻訳器もリトライしない。ローカル LLM は再試行
+// で結果が変わることがほとんどなく、失敗は次回の実行（1 時間ごとの掃除ル
+// ープや翌日の refresh）に委ねるほうが CPU とメモリの節約になる。
+//
+// fallback がない設定ではフェーズ 1 の失敗がそのまま確定失敗になり、
+// maxConsec 連続した時点で打ち切る。fallback がある設定ではフェーズ 1 は
+// 打ち切りなしで全件回し（FM の失敗は Ollama が拾う）、フェーズ 2 の連続
+// 失敗で打ち切る。
+type translateRun struct {
+	store     *Store
+	primary   Translator
+	fallback  Translator
+	prefix    string // ログ接頭辞（"translate", "catch-up", "backfill"）
+	limit     int    // 翻訳成功数の上限。0 は無制限
+	maxConsec int    // 連続失敗による打ち切り。0 は無制限
+	// fallbackUsed はフェーズ 2 で翻訳できた件数。レポート表示に使う
+	fallbackUsed int
+}
+
+func (r *translateRun) run(pending []UntranslatedCluster) (translated, failures int) {
+	if len(pending) == 0 {
+		return 0, 0
+	}
+	// フェーズ 1: primary
+	var deferred []UntranslatedCluster
+	consecutive := 0
+	for _, c := range pending {
+		if r.limitReached(translated) {
+			return translated, failures
+		}
+		titleJa, summaryJa, err := r.primary.Translate(context.Background(), c.Title, c.Summary)
+		if err == nil {
+			consecutive = 0
+			if r.save(c, titleJa, summaryJa) {
+				translated++
+			} else {
+				failures++
+			}
+			continue
+		}
+		log.Printf("%s (cluster %s): %v", r.prefix, truncate(c.Title, 40), err)
+		if r.fallback != nil {
+			// 失敗の確定はフェーズ 2 まで待つ
+			deferred = append(deferred, c)
+			continue
+		}
+		failures++
+		consecutive++
+		r.markFailed(c)
+		if r.maxConsec > 0 && consecutive >= r.maxConsec {
+			log.Printf("%d consecutive failures, stopping %s", r.maxConsec, r.prefix)
+			return translated, failures
+		}
+	}
+	if r.fallback == nil {
+		return translated, failures
+	}
+	// フェーズ 2: fallback。ここで初めて Ollama のモデルがロードされ、
+	// FM パス中に CPU・メモリを取り合わない。パスが終わったらモデルを
+	// メモリから即時解放する（放置するとアイドルタイムアウトまで居座る）
+	defer func() {
+		if u, ok := r.fallback.(Unloader); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := u.Unload(ctx); err != nil {
+				log.Printf("fallback unload: %v", err)
+			}
+		}
+	}()
+	consecutive = 0
+	for _, c := range deferred {
+		if r.limitReached(translated) {
+			return translated, failures
+		}
+		titleJa, summaryJa, err := r.fallback.Translate(context.Background(), c.Title, c.Summary)
+		if err == nil {
+			consecutive = 0
+			if r.save(c, titleJa, summaryJa) {
+				translated++
+				r.fallbackUsed++
+			} else {
+				failures++
+			}
+			continue
+		}
+		log.Printf("%s fallback (cluster %s): %v", r.prefix, truncate(c.Title, 40), err)
+		failures++
+		consecutive++
+		r.markFailed(c)
+		if r.maxConsec > 0 && consecutive >= r.maxConsec {
+			log.Printf("%d consecutive fallback failures, stopping %s", r.maxConsec, r.prefix)
+			return translated, failures
+		}
+	}
+	return translated, failures
+}
+
+func (r *translateRun) limitReached(translated int) bool {
+	return r.limit > 0 && translated >= r.limit
+}
+
+// save は翻訳結果を保存する。保存エラーは DB 側の問題で翻訳自体は成功して
+// いるため、連続失敗のカウントに入れない
+func (r *translateRun) save(c UntranslatedCluster, titleJa, summaryJa string) bool {
+	if err := r.store.MarkTranslated(c.ID, titleJa, summaryJa); err != nil {
+		log.Printf("%s save (cluster %s): %v", r.prefix, truncate(c.Title, 40), err)
+		return false
+	}
+	return true
+}
+
+func (r *translateRun) markFailed(c UntranslatedCluster) {
+	if err := r.store.MarkFailed(c.ID); err != nil {
+		log.Printf("mark failed (cluster %s): %v", truncate(c.Title, 40), err)
+	}
+}
+
 // RunTranslateOnly retries untranslated clusters without fetching new
 // batches. Kagi News ships new batches about once a day, but retrying
 // failures only daily would leave them stranded for up to a day, so the
 // resident server runs this hourly. It returns an empty string when there
 // is nothing to translate, so the hourly scheduler can stay silent.
-func RunTranslateOnly(cfg *Config, store *Store, trans Translator) string {
+func RunTranslateOnly(cfg *Config, store *Store, pair *TranslatorPair) string {
 	release, err := refreshLock(cfg)
 	if err != nil {
 		return "another refresh is already running"
@@ -329,49 +452,44 @@ func RunTranslateOnly(cfg *Config, store *Store, trans Translator) string {
 		return ""
 	}
 	start := time.Now()
-	translated, failures := translateCatchUp(store, trans, exclude, catchUpLimit)
-	out := fmt.Sprintf("translate sweep done in %s: translated %d clusters, %d failures", time.Since(start).Round(time.Second), translated, failures)
+	translated, failures, fallbackUsed := translateCatchUp(store, pair, exclude, catchUpLimit)
+	out := fmt.Sprintf("translate sweep done in %s: %s", time.Since(start).Round(time.Second), translateReportLine(translated, fallbackUsed, failures))
 	log.Print(out)
 	return out
 }
 
 // translateCatchUp translates untranslated clusters of older batches (the
 // caller excludes categories not marked for translation). It stops after
-// 3 consecutive failures, like translatePending.
-func translateCatchUp(store *Store, trans Translator, excludeFiles []string, limit int) (translated, failures int) {
+// 3 consecutive final failures, like translatePending.
+func translateCatchUp(store *Store, pair *TranslatorPair, excludeFiles []string, limit int) (translated, failures, fallbackUsed int) {
 	pending, err := store.UntranslatedAll(excludeFiles)
 	if err != nil {
 		log.Printf("list leftovers: %v", err)
-		return 0, 0
+		return 0, 0, 0
 	}
-	consecutive := 0
-	for _, c := range pending {
-		if translated >= limit {
-			return translated, failures
-		}
-		titleJa, summaryJa, err := trans.Translate(context.Background(), c.Title, c.Summary)
-		if err != nil {
-			failures++
-			consecutive++
-			log.Printf("catch-up (cluster %s): %v", truncate(c.Title, 40), err)
-			if err := store.MarkFailed(c.ID); err != nil {
-				log.Printf("mark failed (cluster %s): %v", truncate(c.Title, 40), err)
-			}
-			if consecutive >= 3 {
-				log.Printf("3 consecutive failures, stopping catch-up")
-				return translated, failures
-			}
-			continue
-		}
-		consecutive = 0
-		if err := store.MarkTranslated(c.ID, titleJa, summaryJa); err != nil {
-			log.Printf("catch-up save (cluster %s): %v", truncate(c.Title, 40), err)
-			failures++
-			continue
-		}
-		translated++
+	run := &translateRun{
+		store:     store,
+		primary:   pair.Primary,
+		fallback:  pair.Fallback,
+		prefix:    "catch-up",
+		limit:     limit,
+		maxConsec: maxConsecutiveFailures,
 	}
-	return translated, failures
+	translated, failures = run.run(pending)
+	return translated, failures, run.fallbackUsed
+}
+
+// translateReportLine は翻訳結果の報告文を作る。フォールバックでの翻訳が
+// あったときだけ内訳を出す
+func translateReportLine(translated, fallbackUsed, failures int) string {
+	out := fmt.Sprintf("translated %d clusters", translated)
+	if fallbackUsed > 0 {
+		out += fmt.Sprintf(" (%d via fallback)", fallbackUsed)
+	}
+	if failures > 0 {
+		out += fmt.Sprintf(", %d failures (retried next run)", failures)
+	}
+	return out
 }
 
 // RunBackfill translates every untranslated cluster across all batches,
@@ -384,7 +502,7 @@ func RunBackfill(cfg *Config, store *Store) string {
 		return "another refresh is already running"
 	}
 	defer release()
-	trans, err := NewTranslatorForConfig(cfg)
+	pair, err := NewTranslatorForConfig(cfg)
 	if err != nil {
 		return fmt.Sprintf("translator init: %v", err)
 	}
@@ -398,60 +516,37 @@ func RunBackfill(cfg *Config, store *Store) string {
 		return fmt.Sprintf("list untranslated: %v", err)
 	}
 	start := time.Now()
-	translated, failures := 0, 0
-	for _, c := range pending {
-		titleJa, summaryJa, err := trans.Translate(context.Background(), c.Title, c.Summary)
-		if err != nil {
-			failures++
-			log.Printf("backfill (cluster %s): %v", truncate(c.Title, 40), err)
-			continue
-		}
-		if err := store.MarkTranslated(c.ID, titleJa, summaryJa); err != nil {
-			failures++
-			log.Printf("backfill save (cluster %s): %v", truncate(c.Title, 40), err)
-			continue
-		}
-		translated++
+	run := &translateRun{
+		store:    store,
+		primary:  pair.Primary,
+		fallback: pair.Fallback,
+		prefix:   "backfill",
+		// バックフィルは手動の 1 回きり実行なので打ち切りなしで全件回す
 	}
-	return fmt.Sprintf("backfill done in %s: translated %d clusters, %d failures", time.Since(start).Round(time.Second), translated, failures)
+	translated, failures := run.run(pending)
+	return fmt.Sprintf("backfill done in %s: %s", time.Since(start).Round(time.Second), translateReportLine(translated, run.fallbackUsed, failures))
 }
 
 // translatePending translates untranslated clusters of a batch in display
 // order. The list is snapshotted first so that a failed cluster does not
 // block the rest of the category: failures are left for the next run.
-// It stops after 3 consecutive failures to avoid burning time on a broken
-// model state.
-func translatePending(store *Store, trans Translator, batchID int64) (translated, failures int) {
+// Consecutive final failures stop the category early to avoid burning time
+// on a broken model state.
+func translatePending(store *Store, pair *TranslatorPair, batchID int64) (translated, failures, fallbackUsed int) {
 	pending, err := store.UntranslatedClusters(batchID)
 	if err != nil {
 		log.Printf("list pending: %v", err)
-		return 0, 0
+		return 0, 0, 0
 	}
-	consecutive := 0
-	for _, c := range pending {
-		titleJa, summaryJa, err := trans.Translate(context.Background(), c.Title, c.Summary)
-		if err != nil {
-			failures++
-			consecutive++
-			log.Printf("translate (cluster %s): %v", truncate(c.Title, 40), err)
-			if err := store.MarkFailed(c.ID); err != nil {
-				log.Printf("mark failed (cluster %s): %v", truncate(c.Title, 40), err)
-			}
-			if consecutive >= 3 {
-				log.Printf("3 consecutive failures, stopping this category")
-				return translated, failures
-			}
-			continue
-		}
-		consecutive = 0
-		if err := store.MarkTranslated(c.ID, titleJa, summaryJa); err != nil {
-			log.Printf("save translation (cluster %s): %v", truncate(c.Title, 40), err)
-			failures++
-			continue
-		}
-		translated++
+	run := &translateRun{
+		store:     store,
+		primary:   pair.Primary,
+		fallback:  pair.Fallback,
+		prefix:    "translate",
+		maxConsec: maxConsecutiveFailures,
 	}
-	return translated, failures
+	translated, failures = run.run(pending)
+	return translated, failures, run.fallbackUsed
 }
 
 func truncate(s string, n int) string {

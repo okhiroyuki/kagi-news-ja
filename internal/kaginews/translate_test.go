@@ -16,14 +16,6 @@ import (
 	"time"
 )
 
-// fastBackoff shrinks the retry backoff so that retry tests finish quickly.
-func fastBackoff(t *testing.T) {
-	t.Helper()
-	old := backoff
-	backoff = func(int) time.Duration { return time.Millisecond }
-	t.Cleanup(func() { backoff = old })
-}
-
 // fakeFm writes a fake fm CLI that runs the given /bin/sh body and returns
 // its path, to be injected into FMTranslator.fmCommand.
 func fakeFm(t *testing.T, script string) string {
@@ -37,7 +29,6 @@ func fakeFm(t *testing.T, script string) string {
 
 func newTestTranslator(t *testing.T, script string) *FMTranslator {
 	t.Helper()
-	fastBackoff(t)
 	tr, err := NewFMTranslator()
 	if err != nil {
 		t.Fatal(err)
@@ -62,34 +53,24 @@ func TestFMTranslatorSuccess(t *testing.T) {
 	}
 }
 
-func TestFMTranslatorRetriesTransientFailure(t *testing.T) {
-	// 1 回目は失敗し、2 回目で成功する。リトライで回復することを確かめる
+func TestFMTranslatorDoesNotRetryTransientFailure(t *testing.T) {
+	// 一時的な失敗でも再試行しない。失敗は次回の掃除ループに委ねる
 	counter := filepath.Join(t.TempDir(), "count")
 	script := fmt.Sprintf(`
 C=$(cat %q 2>/dev/null || echo 0)
 C=$((C+1))
 echo "$C" > %q
-if [ "$C" -lt 2 ]; then
-  echo "simulated transient failure" >&2
-  exit 1
-fi
-%s
-`, counter, counter, fakeFmOutput)
+echo "simulated transient failure" >&2
+exit 1
+`, counter, counter)
 	tr := newTestTranslator(t, script)
-	title, summary, err := tr.Translate(context.Background(), "T", "S")
-	if err != nil {
-		t.Fatalf("Translate should recover on retry: %v", err)
-	}
-	if title != "タイトル" || summary != "要約" {
-		t.Errorf("unexpected output: %q, %q", title, summary)
-	}
-}
-
-func TestFMTranslatorGivesUpAfterThreeAttempts(t *testing.T) {
-	tr := newTestTranslator(t, `echo "always failing" >&2; exit 7`)
 	_, _, err := tr.Translate(context.Background(), "T", "S")
 	if err == nil || !strings.Contains(err.Error(), "fm respond") {
-		t.Errorf("want fm respond error, got %v", err)
+		t.Fatalf("want fm respond error, got %v", err)
+	}
+	n, _ := os.ReadFile(counter)
+	if strings.TrimSpace(string(n)) != "1" {
+		t.Errorf("transient failure should not be retried, ran %s times", n)
 	}
 }
 
@@ -141,7 +122,7 @@ exit 1
 }
 
 func TestFMTranslatorTimeoutIsMarked(t *testing.T) {
-	// 試行単位のタイムアウトは 3 回リトライしたうえで ErrTimeout が付く
+	// 試行単位のタイムアウトは再試行せず ErrTimeout を付けて返る
 	old := fmAttemptTimeout
 	fmAttemptTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { fmAttemptTimeout = old })
@@ -153,7 +134,7 @@ func TestFMTranslatorTimeoutIsMarked(t *testing.T) {
 }
 
 // countingTranslator records calls and returns canned results, to observe
-// which translator a ChainTranslator routes to.
+// how a two-pass translateRun routes clusters.
 type countingTranslator struct {
 	calls int
 	title string
@@ -176,30 +157,6 @@ func TestFMTranslatorEnglishEchoIsRejected(t *testing.T) {
 	}
 }
 
-func TestChainTranslatorFallsBackOnInvalidOutput(t *testing.T) {
-	primary := &echoTranslator{err: ErrInvalidOutput}
-	fallbackCalled := false
-	fallback := TranslatorFunc(func(ctx context.Context, title, summary string) (string, string, error) {
-		fallbackCalled = true
-		return "日本語タイトル", "日本語要約", nil
-	})
-	chain := NewChainTranslator(primary, fallback)
-	title, summary, err := chain.Translate(context.Background(), "T", "S")
-	if err != nil {
-		t.Fatalf("Translate: %v", err)
-	}
-	if !fallbackCalled || title != "日本語タイトル" || summary != "日本語要約" {
-		t.Errorf("fallback not used: called=%v, title=%q, summary=%q", fallbackCalled, title, summary)
-	}
-}
-
-// echoTranslator は指定されたエラーをそのまま返す。
-type echoTranslator struct{ err error }
-
-func (e *echoTranslator) Translate(ctx context.Context, title, summary string) (string, string, error) {
-	return "", "", e.err
-}
-
 // TranslatorFunc は関数1つで Translator を作る。
 type TranslatorFunc func(ctx context.Context, title, summary string) (string, string, error)
 
@@ -207,46 +164,96 @@ func (f TranslatorFunc) Translate(ctx context.Context, title, summary string) (s
 	return f(ctx, title, summary)
 }
 
-func TestChainTranslatorFallsBackOnlyOnRefusal(t *testing.T) {
-	fm := &countingTranslator{err: fmt.Errorf("fm respond: %w: refused", ErrRefused)}
-	ollama := &countingTranslator{title: "代替"}
-	chain := NewChainTranslator(fm, ollama)
-	title, _, err := chain.Translate(context.Background(), "T", "S")
-	if err != nil {
-		t.Fatalf("Translate: %v", err)
+// twoPassTestStore は 3 クラスタの未翻訳バッチを用意する。
+func twoPassTestStore(t *testing.T) (*Store, []UntranslatedCluster) {
+	t.Helper()
+	s := openTestStore(t)
+	batch := sampleBatch(1700000000)
+	batch.Clusters = append(batch.Clusters,
+		KagiCluster{ClusterNumber: 3, Title: "T3", ShortSummary: "S3"})
+	if id, err := s.InsertBatch("world", batch, nil); err != nil || id == 0 {
+		t.Fatalf("InsertBatch = %d, %v", id, err)
 	}
-	if fm.calls != 1 || ollama.calls != 1 {
-		t.Errorf("calls: fm=%d ollama=%d; want 1, 1", fm.calls, ollama.calls)
+	pending, err := s.UntranslatedClusters(1)
+	if err != nil || len(pending) != 3 {
+		t.Fatalf("UntranslatedClusters = %d, %v; want 3", len(pending), err)
 	}
-	if title != "代替" {
-		t.Errorf("title = %q; want 代替", title)
-	}
+	return s, pending
+}
 
-	// 拒否以外の一次エラーはフォールバックに回さずそのまま返る
-	fm = &countingTranslator{err: fmt.Errorf("fm respond: exit status 7")}
-	ollama = &countingTranslator{title: "代替"}
-	chain = NewChainTranslator(fm, ollama)
-	_, _, err = chain.Translate(context.Background(), "T", "S")
-	if err == nil || ollama.calls != 0 {
-		t.Errorf("non-fallback error should not fall back: err=%v ollama=%d", err, ollama.calls)
+func TestTranslateRunFallsBackAfterPrimaryPass(t *testing.T) {
+	// primary が全件失敗したとき、fallback は primary の試行がすべて
+	// 終わってから動くこと（FM パス中に Ollama を立ち上げない）
+	s, pending := twoPassTestStore(t)
+	var order []string
+	primary := TranslatorFunc(func(ctx context.Context, title, summary string) (string, string, error) {
+		order = append(order, "p:"+title)
+		return "", "", errors.New("fm failed")
+	})
+	fallback := TranslatorFunc(func(ctx context.Context, title, summary string) (string, string, error) {
+		order = append(order, "f:"+title)
+		return "見出し", "本文", nil
+	})
+	run := &translateRun{store: s, primary: primary, fallback: fallback, prefix: "test"}
+	translated, failures := run.run(pending)
+	if translated != 3 || failures != 0 {
+		t.Errorf("run = (%d, %d); want (3, 0)", translated, failures)
 	}
-
-	// タイムアウトはフォールバック対象
-	fm = &countingTranslator{err: fmt.Errorf("fm respond: %w", ErrTimeout)}
-	ollama = &countingTranslator{title: "代替"}
-	chain = NewChainTranslator(fm, ollama)
-	_, _, err = chain.Translate(context.Background(), "T", "S")
-	if err != nil || ollama.calls != 1 {
-		t.Errorf("timeout should fall back: err=%v ollama=%d", err, ollama.calls)
+	if run.fallbackUsed != 3 {
+		t.Errorf("fallbackUsed = %d; want 3", run.fallbackUsed)
 	}
+	want := []string{"p:T1", "p:T2", "p:T3", "f:T1", "f:T2", "f:T3"}
+	if strings.Join(order, " ") != strings.Join(want, " ") {
+		t.Errorf("order = %v; want %v", order, want)
+	}
+	if left, err := s.UntranslatedAll(nil); err != nil || len(left) != 0 {
+		t.Errorf("UntranslatedAll after run = %d, %v; want 0", len(left), err)
+	}
+}
 
-	// 一次成功時はフォールバックを呼ばない
-	fm = &countingTranslator{title: "一次"}
-	ollama = &countingTranslator{title: "代替"}
-	chain = NewChainTranslator(fm, ollama)
-	title, _, _ = chain.Translate(context.Background(), "T", "S")
-	if title != "一次" || ollama.calls != 0 {
-		t.Errorf("primary success should not touch fallback: title=%q ollama=%d", title, ollama.calls)
+func TestTranslateRunPrimarySuccessSkipsFallback(t *testing.T) {
+	// primary が成功したクラスタは fallback を呼ばない
+	s, pending := twoPassTestStore(t)
+	primary := &countingTranslator{title: "一次"}
+	fallback := &countingTranslator{err: errors.New("must not be called")}
+	run := &translateRun{store: s, primary: primary, fallback: fallback, prefix: "test"}
+	translated, failures := run.run(pending)
+	if translated != 3 || failures != 0 {
+		t.Errorf("run = (%d, %d); want (3, 0)", translated, failures)
+	}
+	if primary.calls != 3 || fallback.calls != 0 {
+		t.Errorf("calls: primary=%d fallback=%d; want 3, 0", primary.calls, fallback.calls)
+	}
+}
+
+func TestTranslateRunStopsAfterConsecutiveFallbackFailures(t *testing.T) {
+	// primary も fallback も失敗するとき、fallback フェーズは連続 3 失敗で
+	// 打ち切る（壊れた Ollama に時間を溶かさない）
+	s, pending := twoPassTestStore(t)
+	primary := &countingTranslator{err: errors.New("fm failed")}
+	fallback := &countingTranslator{err: errors.New("ollama failed")}
+	run := &translateRun{store: s, primary: primary, fallback: fallback, prefix: "test", maxConsec: maxConsecutiveFailures}
+	translated, failures := run.run(pending)
+	if translated != 0 || failures != 3 {
+		t.Errorf("run = (%d, %d); want (0, 3)", translated, failures)
+	}
+	if primary.calls != 3 || fallback.calls != 3 {
+		t.Errorf("calls: primary=%d fallback=%d; want 3, 3", primary.calls, fallback.calls)
+	}
+}
+
+func TestTranslateRunLimitAppliesToBothPhases(t *testing.T) {
+	// limit は primary と fallback の成功の合計に対して効く
+	s, pending := twoPassTestStore(t)
+	primary := &countingTranslator{err: errors.New("fm failed")}
+	fallback := &countingTranslator{title: "代替"}
+	run := &translateRun{store: s, primary: primary, fallback: fallback, prefix: "test", limit: 2}
+	translated, failures := run.run(pending)
+	if translated != 2 || failures != 0 {
+		t.Errorf("run = (%d, %d); want (2, 0)", translated, failures)
+	}
+	if fallback.calls != 2 {
+		t.Errorf("fallback calls = %d; want 2", fallback.calls)
 	}
 }
 
@@ -276,6 +283,9 @@ func TestOllamaTranslatorSuccess(t *testing.T) {
 	}
 	if len(got.Messages) != 2 || got.Messages[0].Role != "system" {
 		t.Errorf("messages = %+v", got.Messages)
+	}
+	if got.Options.NumPredict != ollamaNumPredict {
+		t.Errorf("num_predict = %d; want %d", got.Options.NumPredict, ollamaNumPredict)
 	}
 	// encoding/json が RawMessage を圧縮するため、compact 同士で比較する
 	var want bytes.Buffer
@@ -329,24 +339,22 @@ func TestOllamaTranslatorEnglishEchoIsRejected(t *testing.T) {
 	}
 }
 
-func TestOllamaTranslatorRetriesServerError(t *testing.T) {
+func TestOllamaTranslatorDoesNotRetryServerError(t *testing.T) {
+	// モデル ロード中の 503 でも再試行しない。失敗は次回の掃除ループに委ねる
 	var hits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if atomic.AddInt32(&hits, 1) < 2 {
-			http.Error(w, "loading model", http.StatusServiceUnavailable)
-			return
-		}
-		fmt.Fprint(w, `{"message":{"role":"assistant","content":"{\"title\":\"見出し\",\"summary\":\"本文\"}"}}`)
+		atomic.AddInt32(&hits, 1)
+		http.Error(w, "loading model", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
 
 	tr := NewOllamaTranslator(srv.URL, "test-model")
-	title, _, err := tr.Translate(context.Background(), "T", "S")
-	if err != nil {
-		t.Fatalf("Translate should recover on retry: %v", err)
+	_, _, err := tr.Translate(context.Background(), "T", "S")
+	if err == nil || !strings.Contains(err.Error(), "http 503") {
+		t.Fatalf("want http 503 error, got %v", err)
 	}
-	if title != "見出し" {
-		t.Errorf("title = %q", title)
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Errorf("request count = %d; want 1 (no retry)", got)
 	}
 }
 
@@ -360,5 +368,32 @@ func TestOllamaTranslatorHTTPError(t *testing.T) {
 	_, _, err := tr.Translate(context.Background(), "T", "S")
 	if err == nil || !strings.Contains(err.Error(), "http 500") {
 		t.Errorf("want http 500 error, got %v", err)
+	}
+}
+
+func TestOllamaTranslatorUnload(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/generate" {
+			t.Errorf("path = %q; want /api/generate", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+
+	tr := NewOllamaTranslator(srv.URL, "test-model")
+	if err := tr.Unload(context.Background()); err != nil {
+		t.Fatalf("Unload: %v", err)
+	}
+	if got["model"] != "test-model" {
+		t.Errorf("model = %v; want test-model", got["model"])
+	}
+	// keep_alive: 0 で即時アンロードを指示する
+	ka, ok := got["keep_alive"].(float64)
+	if !ok || ka != 0 {
+		t.Errorf("keep_alive = %v; want 0", got["keep_alive"])
 	}
 }

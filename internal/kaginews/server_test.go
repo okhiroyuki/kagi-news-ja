@@ -64,7 +64,7 @@ func TestCatchUpTranslatesOldBatchLeftovers(t *testing.T) {
 	}
 
 	trans := &fakeTranslator{title: "見出し", summary: "本文"}
-	translated, failures := translateCatchUp(s, trans, nil, catchUpLimit)
+	translated, failures, _ := translateCatchUp(s, &TranslatorPair{Primary: trans}, nil, catchUpLimit)
 	// 旧バッチ 2 件 + 新バッチ 1 件、合計 3 件が巻き取られる
 	if translated != 3 || failures != 0 {
 		t.Errorf("translateCatchUp = (%d, %d); want (3, 0)", translated, failures)
@@ -86,7 +86,7 @@ func TestCatchUpStopsAfterLimit(t *testing.T) {
 	}
 
 	trans := &fakeTranslator{title: "見出し", summary: "本文"}
-	translated, failures := translateCatchUp(s, trans, nil, 2)
+	translated, failures, _ := translateCatchUp(s, &TranslatorPair{Primary: trans}, nil, 2)
 	if translated != 2 || failures != 0 {
 		t.Errorf("translateCatchUp = (%d, %d); want (2, 0)", translated, failures)
 	}
@@ -106,9 +106,9 @@ func TestCatchUpStopsAfterThreeConsecutiveFailures(t *testing.T) {
 		t.Fatalf("InsertBatch = %d, %v", id, err)
 	}
 
-	// 常に失敗する翻訳者。3 連続失敗で打ち切ること
+	// 常に失敗する翻訳者。フォールバックがないので 3 連続失敗で打ち切ること
 	trans := &fakeTranslator{err: errors.New("boom")}
-	translated, failures := translateCatchUp(s, trans, nil, catchUpLimit)
+	translated, failures, _ := translateCatchUp(s, &TranslatorPair{Primary: trans}, nil, catchUpLimit)
 	if translated != 0 || failures != 3 {
 		t.Errorf("translateCatchUp = (%d, %d); want (0, 3)", translated, failures)
 	}
@@ -124,7 +124,7 @@ func TestCatchUpExcludesNonTranslatedCategories(t *testing.T) {
 	}
 
 	trans := &fakeTranslator{title: "見出し", summary: "本文"}
-	translated, failures := translateCatchUp(s, trans, []string{"japan"}, catchUpLimit)
+	translated, failures, _ := translateCatchUp(s, &TranslatorPair{Primary: trans}, []string{"japan"}, catchUpLimit)
 	if translated != 0 || failures != 0 || trans.calls != 0 {
 		t.Errorf("translateCatchUp = (%d, %d), calls %d; want no-op", translated, failures, trans.calls)
 	}
@@ -144,7 +144,7 @@ func TestTranslateSweepTranslatesPending(t *testing.T) {
 
 	cfg := &Config{DBPath: filepath.Join(t.TempDir(), "unused.db")}
 	trans := &fakeTranslator{title: "見出し", summary: "本文"}
-	out := RunTranslateOnly(cfg, s, trans)
+	out := RunTranslateOnly(cfg, s, &TranslatorPair{Primary: trans})
 	if out == "" {
 		t.Fatal("sweep should report work done")
 	}
@@ -174,7 +174,7 @@ func TestTranslateSweepSkipsCappedCluster(t *testing.T) {
 
 	cfg := &Config{DBPath: filepath.Join(t.TempDir(), "unused.db")}
 	trans := &fakeTranslator{title: "見出し", summary: "本文"}
-	if out := RunTranslateOnly(cfg, s, trans); !strings.Contains(out, "translated 1 clusters") {
+	if out := RunTranslateOnly(cfg, s, &TranslatorPair{Primary: trans}); !strings.Contains(out, "translated 1 clusters") {
 		t.Errorf("report = %q; want 1 translated", out)
 	}
 	if trans.calls != 1 {
@@ -186,7 +186,7 @@ func TestTranslateSweepSilentWhenNothingPending(t *testing.T) {
 	s := openTestStore(t)
 	cfg := &Config{DBPath: filepath.Join(t.TempDir(), "unused.db")}
 	trans := &fakeTranslator{title: "見出し", summary: "本文"}
-	if out := RunTranslateOnly(cfg, s, trans); out != "" {
+	if out := RunTranslateOnly(cfg, s, &TranslatorPair{Primary: trans}); out != "" {
 		t.Errorf("report = %q; want empty", out)
 	}
 	if trans.calls != 0 {
