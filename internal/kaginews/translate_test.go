@@ -168,6 +168,45 @@ func (t *countingTranslator) Translate(context.Context, string, string) (string,
 	return t.title, "要約", nil
 }
 
+func TestFMTranslatorEnglishEchoIsRejected(t *testing.T) {
+	tr := newTestTranslator(t, `printf '{"title":"British couple jailed in Iran","summary":"Four foreign detainees asked for help."}'`)
+	_, _, err := tr.Translate(context.Background(), "T", "S")
+	if err == nil || !errors.Is(err, ErrInvalidOutput) {
+		t.Errorf("want ErrInvalidOutput, got %v", err)
+	}
+}
+
+func TestChainTranslatorFallsBackOnInvalidOutput(t *testing.T) {
+	primary := &echoTranslator{err: ErrInvalidOutput}
+	fallbackCalled := false
+	fallback := TranslatorFunc(func(ctx context.Context, title, summary string) (string, string, error) {
+		fallbackCalled = true
+		return "日本語タイトル", "日本語要約", nil
+	})
+	chain := NewChainTranslator(primary, fallback)
+	title, summary, err := chain.Translate(context.Background(), "T", "S")
+	if err != nil {
+		t.Fatalf("Translate: %v", err)
+	}
+	if !fallbackCalled || title != "日本語タイトル" || summary != "日本語要約" {
+		t.Errorf("fallback not used: called=%v, title=%q, summary=%q", fallbackCalled, title, summary)
+	}
+}
+
+// echoTranslator は指定されたエラーをそのまま返す。
+type echoTranslator struct{ err error }
+
+func (e *echoTranslator) Translate(ctx context.Context, title, summary string) (string, string, error) {
+	return "", "", e.err
+}
+
+// TranslatorFunc は関数1つで Translator を作る。
+type TranslatorFunc func(ctx context.Context, title, summary string) (string, string, error)
+
+func (f TranslatorFunc) Translate(ctx context.Context, title, summary string) (string, string, error) {
+	return f(ctx, title, summary)
+}
+
 func TestChainTranslatorFallsBackOnlyOnRefusal(t *testing.T) {
 	fm := &countingTranslator{err: fmt.Errorf("fm respond: %w: refused", ErrRefused)}
 	ollama := &countingTranslator{title: "代替"}
@@ -274,6 +313,19 @@ func TestOllamaTranslatorEmptyOutputIsNotSaved(t *testing.T) {
 	_, _, err := tr.Translate(context.Background(), "T", "S")
 	if err == nil || !strings.Contains(err.Error(), "empty output") {
 		t.Errorf("want empty output error, got %v", err)
+	}
+}
+
+func TestOllamaTranslatorEnglishEchoIsRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"message":{"role":"assistant","content":"{\"title\":\"Samsung unveils 200MP sensor\",\"summary\":\"The company announced the sensor.\"}"}}`)
+	}))
+	defer srv.Close()
+
+	tr := NewOllamaTranslator(srv.URL, "test-model")
+	_, _, err := tr.Translate(context.Background(), "T", "S")
+	if err == nil || !errors.Is(err, ErrInvalidOutput) {
+		t.Errorf("want ErrInvalidOutput, got %v", err)
 	}
 }
 

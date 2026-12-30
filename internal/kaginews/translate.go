@@ -31,6 +31,12 @@ var ErrRefused = errors.New("model refused to answer")
 // exhausted the chain falls back on this too.
 var ErrTimeout = errors.New("model timed out")
 
+// ErrInvalidOutput marks a "successful" model response that is not a usable
+// translation: an empty title or summary, or text without any Japanese
+// character (the model echoed the English input). The same model tends to
+// repeat this, so it is not retried and the chain switches to the fallback.
+var ErrInvalidOutput = errors.New("invalid translation output")
+
 const translateInstructions = `あなたはプロの英日翻訳者です。入力は英語のニュース見出し(TITLE)と要約(SUMMARY)です。
 - TITLE と SUMMARY を自然で読みやすい日本語に翻訳する。
 - 固有名詞は一般に定着した日本語表記があればそれを使う。
@@ -100,9 +106,9 @@ func (t *FMTranslator) Translate(ctx context.Context, title, summary string) (st
 		if err == nil {
 			return titleJa, summaryJa, nil
 		}
-		// 恒久拒否は再試行で変わらない。リトライを潰さず呼び出し元に
-		// フォールバックの機会を渡す
-		if errors.Is(err, ErrRefused) {
+		// 恒久拒否・無効出力は再試行で変わらない。リトライを潰さず
+		// 呼び出し元にフォールバックの機会を渡す
+		if errors.Is(err, ErrRefused) || errors.Is(err, ErrInvalidOutput) {
 			return "", "", err
 		}
 		if ctx.Err() != nil {
@@ -164,7 +170,7 @@ func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, stri
 	if err := json.Unmarshal(out, &parsed); err != nil {
 		return "", "", fmt.Errorf("fm respond: parse output: %w (%.200s)", err, out)
 	}
-	if err := emptyOutputError(parsed); err != nil {
+	if err := validateTranslation(parsed); err != nil {
 		return "", "", fmt.Errorf("fm respond: %w", err)
 	}
 	return parsed.Title, parsed.Summary, nil
@@ -275,20 +281,36 @@ func (t *OllamaTranslator) tryOnce(ctx context.Context, payload []byte) (string,
 	// マーカーをそのまま表示するため、半角へ戻して FM の出力と揃える
 	title := normalizeBrackets(parsed.Title)
 	summary := normalizeBrackets(parsed.Summary)
-	if err := emptyOutputError(fmOutput{Title: title, Summary: summary}); err != nil {
+	if err := validateTranslation(fmOutput{Title: title, Summary: summary}); err != nil {
 		return "", "", fmt.Errorf("ollama chat: %w", err)
 	}
 	return title, summary, nil
 }
 
-// emptyOutputError treats an empty title or summary as a failed translation.
-// Saving it would leave a cluster that is marked translated yet shows blank,
-// and the untranslated-cluster queries would never pick it up again.
-func emptyOutputError(o fmOutput) error {
+// validateTranslation treats an empty or non-Japanese output as a failed
+// translation (ErrInvalidOutput). Saving it would leave a cluster that is
+// marked translated yet still shows English or blank, and the untranslated
+// queries would never pick it up again.
+func validateTranslation(o fmOutput) error {
 	if strings.TrimSpace(o.Title) == "" || strings.TrimSpace(o.Summary) == "" {
-		return fmt.Errorf("empty output (title %d chars, summary %d chars)", len(o.Title), len(o.Summary))
+		return fmt.Errorf("%w: empty output (title %d chars, summary %d chars)", ErrInvalidOutput, len(o.Title), len(o.Summary))
+	}
+	if !containsJapanese(o.Title) || !containsJapanese(o.Summary) {
+		return fmt.Errorf("%w: no Japanese character in title or summary", ErrInvalidOutput)
 	}
 	return nil
+}
+
+// containsJapanese reports whether s has any kana or kanji character.
+func containsJapanese(s string) bool {
+	for _, r := range s {
+		if (r >= 0x3040 && r <= 0x30FF) || // hiragana + katakana
+			(r >= 0x3400 && r <= 0x9FFF) || // CJK extension A + unified ideographs
+			(r >= 0xF900 && r <= 0xFAFF) { // CJK compatibility ideographs
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeBrackets maps full-width brackets used by some CJK models back to
@@ -298,9 +320,9 @@ func normalizeBrackets(s string) string {
 }
 
 // ChainTranslator tries the primary translator and falls back when the
-// primary hits a permanent failure: a refusal, or timeouts on every retry.
-// Any other primary error is passed through unchanged, leaving the cluster
-// for the next refresh run.
+// primary hits a permanent failure: a refusal, timeouts on every retry, or
+// an invalid output (empty or English echo). Any other primary error is
+// passed through unchanged, leaving the cluster for the next refresh run.
 type ChainTranslator struct {
 	primary  Translator
 	fallback Translator
@@ -321,7 +343,7 @@ func (t *ChainTranslator) Translate(ctx context.Context, title, summary string) 
 // shouldFallback reports whether a primary error is a permanent failure the
 // fallback has a chance of resolving.
 func shouldFallback(err error) bool {
-	return errors.Is(err, ErrRefused) || errors.Is(err, ErrTimeout)
+	return errors.Is(err, ErrRefused) || errors.Is(err, ErrTimeout) || errors.Is(err, ErrInvalidOutput)
 }
 
 // NewTranslatorForConfig builds the translator used by refresh and backfill:
