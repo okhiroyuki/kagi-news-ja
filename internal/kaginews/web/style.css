@@ -35,12 +35,16 @@ h1 { font-size: 18px; margin: 0; }
   display: flex;
   gap: 6px;
   overflow-x: auto;
+  /* 横スクロールバーは非表示（操作自体は効かせたまま）。Android で
+     オーバーレイスクロールバーの灰線がタブ下に見えるのを防ぐ */
+  scrollbar-width: none;
   padding: 4px 12px 10px;
   background: var(--bg);
   position: sticky;
   top: 44px;
   z-index: 1;
 }
+#tabs::-webkit-scrollbar { display: none; }
 #tabs button {
   flex: 0 0 auto;
   padding: 6px 14px;
