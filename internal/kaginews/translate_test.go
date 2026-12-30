@@ -132,6 +132,18 @@ exit 1
 	}
 }
 
+func TestFMTranslatorTimeoutIsMarked(t *testing.T) {
+	// 試行単位のタイムアウトは 3 回リトライしたうえで ErrTimeout が付く
+	old := fmAttemptTimeout
+	fmAttemptTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { fmAttemptTimeout = old })
+	tr := newTestTranslator(t, `sleep 5`)
+	_, _, err := tr.Translate(context.Background(), "T", "S")
+	if err == nil || !errors.Is(err, ErrTimeout) {
+		t.Fatalf("want ErrTimeout, got %v", err)
+	}
+}
+
 // countingTranslator records calls and returns canned results, to observe
 // which translator a ChainTranslator routes to.
 type countingTranslator struct {
@@ -164,12 +176,21 @@ func TestChainTranslatorFallsBackOnlyOnRefusal(t *testing.T) {
 	}
 
 	// 拒否以外の一次エラーはフォールバックに回さずそのまま返る
-	fm = &countingTranslator{err: fmt.Errorf("fm respond: timed out")}
+	fm = &countingTranslator{err: fmt.Errorf("fm respond: exit status 7")}
 	ollama = &countingTranslator{title: "代替"}
 	chain = NewChainTranslator(fm, ollama)
 	_, _, err = chain.Translate(context.Background(), "T", "S")
 	if err == nil || ollama.calls != 0 {
-		t.Errorf("non-refusal error should not fall back: err=%v ollama=%d", err, ollama.calls)
+		t.Errorf("non-fallback error should not fall back: err=%v ollama=%d", err, ollama.calls)
+	}
+
+	// タイムアウトはフォールバック対象
+	fm = &countingTranslator{err: fmt.Errorf("fm respond: %w", ErrTimeout)}
+	ollama = &countingTranslator{title: "代替"}
+	chain = NewChainTranslator(fm, ollama)
+	_, _, err = chain.Translate(context.Background(), "T", "S")
+	if err != nil || ollama.calls != 1 {
+		t.Errorf("timeout should fall back: err=%v ollama=%d", err, ollama.calls)
 	}
 
 	// 一次成功時はフォールバックを呼ばない

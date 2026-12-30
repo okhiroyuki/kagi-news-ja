@@ -26,6 +26,11 @@ type Translator interface {
 // translator instead of burning retries.
 var ErrRefused = errors.New("model refused to answer")
 
+// ErrTimeout marks a primary-model attempt that hit its time limit. Some
+// content makes the FM time out on every retry, so after the retries are
+// exhausted the chain falls back on this too.
+var ErrTimeout = errors.New("model timed out")
+
 const translateInstructions = `あなたはプロの英日翻訳者です。入力は英語のニュース見出し(TITLE)と要約(SUMMARY)です。
 - TITLE と SUMMARY を自然で読みやすい日本語に翻訳する。
 - 固有名詞は一般に定着した日本語表記があればそれを使う。
@@ -116,10 +121,14 @@ var backoff = func(attempt int) time.Duration {
 	return 5 * time.Second
 }
 
+// fmAttemptTimeout は 1 回の試行の上限。テストが短縮できるよう変数にしている
+var fmAttemptTimeout = 90 * time.Second
+
 func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, string, error) {
-	// 正常な翻訳は 15 秒程度で終わる。ハングした場合は 90 秒で打ち切って
-	// リトライに進む（3 分だと 1 クラスタの失敗で 9 分を消す）
-	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	// 正常な翻訳は 15 秒程度で終わる。ハングした場合は fmAttemptTimeout
+	// （既定 90 秒）で打ち切ってリトライに進む（3 分だと 1 クラスタの
+	// 失敗で 9 分を消す）
+	cctx, cancel := context.WithTimeout(ctx, fmAttemptTimeout)
 	defer cancel()
 
 	var stderr strings.Builder
@@ -134,7 +143,12 @@ func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, stri
 	out, err := cmd.Output()
 	if err != nil {
 		if cctx.Err() != nil {
-			return "", "", fmt.Errorf("fm respond: timed out or canceled")
+			if ctx.Err() != nil {
+				return "", "", fmt.Errorf("fm respond: canceled: %w", ctx.Err())
+			}
+			// 90 秒の試行単位タイムアウト。恒久化することがあるため
+			// マークしてチェーンのフォールバック判定に使う
+			return "", "", fmt.Errorf("fm respond: %w", ErrTimeout)
 		}
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			// Apple FM のガードレールによる恒久拒否は ErrRefused として
@@ -268,8 +282,9 @@ func normalizeBrackets(s string) string {
 }
 
 // ChainTranslator tries the primary translator and falls back when the
-// primary returns a permanent refusal. Any other primary error is passed
-// through unchanged, leaving the cluster for the next refresh run.
+// primary hits a permanent failure: a refusal, or timeouts on every retry.
+// Any other primary error is passed through unchanged, leaving the cluster
+// for the next refresh run.
 type ChainTranslator struct {
 	primary  Translator
 	fallback Translator
@@ -281,10 +296,16 @@ func NewChainTranslator(primary, fallback Translator) *ChainTranslator {
 
 func (t *ChainTranslator) Translate(ctx context.Context, title, summary string) (string, string, error) {
 	titleJa, summaryJa, err := t.primary.Translate(ctx, title, summary)
-	if err == nil || !errors.Is(err, ErrRefused) {
+	if err == nil || !shouldFallback(err) {
 		return titleJa, summaryJa, err
 	}
 	return t.fallback.Translate(ctx, title, summary)
+}
+
+// shouldFallback reports whether a primary error is a permanent failure the
+// fallback has a chance of resolving.
+func shouldFallback(err error) bool {
+	return errors.Is(err, ErrRefused) || errors.Is(err, ErrTimeout)
 }
 
 // NewTranslatorForConfig builds the translator used by refresh and backfill:
