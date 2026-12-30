@@ -130,6 +130,70 @@ func TestCatchUpExcludesNonTranslatedCategories(t *testing.T) {
 	}
 }
 
+func TestTranslateSweepTranslatesPending(t *testing.T) {
+	s := openTestStore(t)
+	// 旧バッチ 2 件 + 新バッチ 1 件の未翻訳を作る
+	if id, err := s.InsertBatch("world", sampleBatch(1700000000), nil); err != nil || id == 0 {
+		t.Fatalf("first InsertBatch = %d, %v", id, err)
+	}
+	newer := sampleBatch(1700086400)
+	newer.Clusters = newer.Clusters[:1]
+	if id, err := s.InsertBatch("world", newer, nil); err != nil || id == 0 {
+		t.Fatalf("second InsertBatch = %d, %v", id, err)
+	}
+
+	cfg := &Config{DBPath: filepath.Join(t.TempDir(), "unused.db")}
+	trans := &fakeTranslator{title: "見出し", summary: "本文"}
+	out := RunTranslateOnly(cfg, s, trans)
+	if out == "" {
+		t.Fatal("sweep should report work done")
+	}
+	if !strings.Contains(out, "translated 3 clusters") {
+		t.Errorf("report = %q; want 3 translated", out)
+	}
+	if all, err := s.UntranslatedAll(nil); err != nil || len(all) != 0 {
+		t.Errorf("UntranslatedAll after sweep = %d, %v; want 0", len(all), err)
+	}
+}
+
+func TestTranslateSweepSkipsCappedCluster(t *testing.T) {
+	s := openTestStore(t)
+	if id, err := s.InsertBatch("world", sampleBatch(1700000000), nil); err != nil || id == 0 {
+		t.Fatalf("InsertBatch = %d, %v", id, err)
+	}
+	pending, err := s.UntranslatedClusters(1)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("UntranslatedClusters = %d, %v; want 2", len(pending), err)
+	}
+	// 1 件は見切り済み、もう 1 件だけが掃除対象になること
+	for i := 0; i < maxTranslateAttempts; i++ {
+		if err := s.MarkFailed(pending[0].ID); err != nil {
+			t.Fatalf("MarkFailed: %v", err)
+		}
+	}
+
+	cfg := &Config{DBPath: filepath.Join(t.TempDir(), "unused.db")}
+	trans := &fakeTranslator{title: "見出し", summary: "本文"}
+	if out := RunTranslateOnly(cfg, s, trans); !strings.Contains(out, "translated 1 clusters") {
+		t.Errorf("report = %q; want 1 translated", out)
+	}
+	if trans.calls != 1 {
+		t.Errorf("Translate calls = %d; want 1", trans.calls)
+	}
+}
+
+func TestTranslateSweepSilentWhenNothingPending(t *testing.T) {
+	s := openTestStore(t)
+	cfg := &Config{DBPath: filepath.Join(t.TempDir(), "unused.db")}
+	trans := &fakeTranslator{title: "見出し", summary: "本文"}
+	if out := RunTranslateOnly(cfg, s, trans); out != "" {
+		t.Errorf("report = %q; want empty", out)
+	}
+	if trans.calls != 0 {
+		t.Errorf("Translate calls = %d; want 0", trans.calls)
+	}
+}
+
 func TestServerCategories(t *testing.T) {
 	ts := newTestServer(t, "")
 	resp, err := http.Get(ts.URL + "/api/categories")

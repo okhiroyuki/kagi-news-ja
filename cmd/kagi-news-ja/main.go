@@ -37,6 +37,7 @@ func main() {
 
 	srv := kaginews.NewServer(cfg, db)
 	srv.StartRefreshScheduler()
+	srv.StartTranslateSweeper()
 	log.Printf("listening on :%d", cfg.Port)
 	if err := http.ListenAndServe(fmt.Sprintf("127.0.0.1:%d", cfg.Port), srv); err != nil {
 		log.Fatalf("server: %v", err)

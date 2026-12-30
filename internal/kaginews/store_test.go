@@ -175,6 +175,39 @@ func TestStoreEmptyTranslationIsUntranslated(t *testing.T) {
 	}
 }
 
+func TestStoreAttemptsCapExcludesCluster(t *testing.T) {
+	s := openTestStore(t)
+	if id, err := s.InsertBatch("world", sampleBatch(1700000000), nil); err != nil || id == 0 {
+		t.Fatalf("InsertBatch = %d, %v", id, err)
+	}
+	pending, err := s.UntranslatedClusters(1)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("UntranslatedClusters = %d, %v; want 2", len(pending), err)
+	}
+	// 上限回数失敗したクラスタは自動リトライの対象から外れる
+	for i := 0; i < maxTranslateAttempts; i++ {
+		if err := s.MarkFailed(pending[0].ID); err != nil {
+			t.Fatalf("MarkFailed: %v", err)
+		}
+	}
+	if got, err := s.UntranslatedClusters(1); err != nil || len(got) != 1 {
+		t.Errorf("UntranslatedClusters = %d, %v; want 1", len(got), err)
+	}
+	if all, err := s.UntranslatedAll(nil); err != nil || len(all) != 1 {
+		t.Errorf("UntranslatedAll = %d, %v; want 1", len(all), err)
+	}
+	if n, err := s.PendingCount("world"); err != nil || n != 1 {
+		t.Errorf("PendingCount = %d, %v; want 1", n, err)
+	}
+	// backfill はカウンタをリセットして全件もう一度試す
+	if err := s.ClearAttempts(); err != nil {
+		t.Fatalf("ClearAttempts: %v", err)
+	}
+	if got, err := s.UntranslatedClusters(1); err != nil || len(got) != 2 {
+		t.Errorf("UntranslatedClusters after ClearAttempts = %d, %v; want 2", len(got), err)
+	}
+}
+
 func TestStoreUntranslatedAllSpansBatches(t *testing.T) {
 	s := openTestStore(t)
 	// world バッチを 2 回(旧・新)投入し、tech バッチも 1 回入れる

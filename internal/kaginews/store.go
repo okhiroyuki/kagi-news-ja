@@ -55,7 +55,15 @@ CREATE TABLE IF NOT EXISTS latest (
   category TEXT    PRIMARY KEY,
   batch_id INTEGER NOT NULL REFERENCES batches(id)
 );`)
-	return err
+	if err != nil {
+		return err
+	}
+	// 既存DBへの追加。既に列があるときは無視する
+	_, err = s.db.Exec(`ALTER TABLE clusters ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`)
+	if err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return err
+	}
+	return nil
 }
 
 // LatestBatchTimestamp returns the timestamp of the latest stored batch for a
@@ -138,12 +146,32 @@ type UntranslatedCluster struct {
 	Summary string
 }
 
+// maxTranslateAttempts は自動リトライの対象とする翻訳失敗回数の上限。
+// これを超えたクラスタは恒久的に失敗する（拒否・英語エコーなど）とみなし、
+// 毎時の掃除ループが同じクラスタで止まり続けるのを防ぐ。手動の -backfill
+// はカウンタをリセットして全件をもう一度試す
+const maxTranslateAttempts = 5
+
+// MarkFailed records one translation failure for a cluster.
+func (s *Store) MarkFailed(id int64) error {
+	_, err := s.db.Exec(`UPDATE clusters SET attempts = attempts + 1 WHERE id = ?`, id)
+	return err
+}
+
+// ClearAttempts resets every failure counter. The one-shot backfill uses it
+// to retry clusters the automatic retry gave up on.
+func (s *Store) ClearAttempts() error {
+	_, err := s.db.Exec(`UPDATE clusters SET attempts = 0`)
+	return err
+}
+
 // UntranslatedClusters lists untranslated clusters of a batch in display order.
 func (s *Store) UntranslatedClusters(batchID int64) ([]UntranslatedCluster, error) {
 	rows, err := s.db.Query(`
 SELECT id, title, summary FROM clusters
 WHERE batch_id = ? AND (title_ja IS NULL OR title_ja = '')
-ORDER BY cluster_number`, batchID)
+AND attempts < ?
+ORDER BY cluster_number`, batchID, maxTranslateAttempts)
 	if err != nil {
 		return nil, err
 	}
@@ -167,8 +195,9 @@ func (s *Store) UntranslatedAll(excludeFiles []string) ([]UntranslatedCluster, e
 	query := `
 SELECT c.id, c.title, c.summary FROM clusters c
 JOIN batches b ON b.id = c.batch_id
-WHERE (c.title_ja IS NULL OR c.title_ja = '')`
-	args := []any{}
+WHERE (c.title_ja IS NULL OR c.title_ja = '')
+AND c.attempts < ?`
+	args := []any{maxTranslateAttempts}
 	if len(excludeFiles) > 0 {
 		placeholders := make([]string, len(excludeFiles))
 		for i, f := range excludeFiles {
@@ -261,6 +290,7 @@ func (s *Store) PendingCount(category string) (int, error) {
 	err := s.db.QueryRow(`
 SELECT COUNT(*) FROM clusters c
 JOIN latest l ON l.batch_id = c.batch_id
-WHERE l.category = ? AND (c.title_ja IS NULL OR c.title_ja = '')`, category).Scan(&n)
+WHERE l.category = ? AND (c.title_ja IS NULL OR c.title_ja = '')
+AND c.attempts < ?`, category, maxTranslateAttempts).Scan(&n)
 	return n, err
 }

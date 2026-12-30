@@ -130,6 +130,52 @@ func (s *server) tryStartRefresh() bool {
 	return true
 }
 
+// translateSweepInterval は翻訳専用掃除ループの間隔。新しいバッチは
+// 1 日 1 回届くが、翻訳の再試行も 1 日 1 回だと失敗が丸 1 日放置される
+// ため、fetch なしで未翻訳を拾う
+const translateSweepInterval = time.Hour
+
+// StartTranslateSweeper runs the hourly translate-only sweep inside the
+// resident server. KAGI_NEWS_NO_REFRESH が設定されているときは起動しない
+// （スモーク確認やCIで、ネットワーク・モデルなしの起動だけを検証するため）。
+func (s *server) StartTranslateSweeper() {
+	if os.Getenv("KAGI_NEWS_NO_REFRESH") != "" {
+		return
+	}
+	go func() {
+		t := time.NewTicker(translateSweepInterval)
+		defer t.Stop()
+		for range t.C {
+			s.tryStartSweep()
+		}
+	}()
+}
+
+// tryStartSweep starts the translate-only sweep if no refresh or sweep is
+// running. A refresh in progress takes precedence; the skipped sweep is
+// picked up by the next hourly tick.
+func (s *server) tryStartSweep() bool {
+	if !s.refreshMu.TryLock() {
+		return false
+	}
+	s.refreshMu.Unlock()
+	if s.refreshing {
+		return false
+	}
+	s.refreshing = true
+	go func() {
+		defer func() {
+			s.refreshMu.Lock()
+			s.refreshing = false
+			s.refreshMu.Unlock()
+		}()
+		if out := RunTranslateOnly(s.cfg, s.store, s.trans); out != "" {
+			log.Print(out)
+		}
+	}()
+	return true
+}
+
 // StartRefreshScheduler runs the daily refresh inside the resident server,
 // replacing the former dedicated launchd agent. It runs once on startup as
 // catch-up (idempotent, same as the old agent's RunAtLoad), then every day at
@@ -236,12 +282,7 @@ func RunRefresh(cfg *Config, store *Store) string {
 	}
 	// 旧バッチに残った未翻訳は最新バッチの処理対象外なので、ここで
 	// 巻き取る。新バッチの到着で「次の実行で再試行」が失われるのを防ぐ
-	var exclude []string
-	for _, cat := range cfg.Categories {
-		if !cat.Translate {
-			exclude = append(exclude, cat.File)
-		}
-	}
+	exclude := untranslatedExclude(cfg)
 	caught, caughtFails := translateCatchUp(store, trans, exclude, catchUpLimit)
 	if caught > 0 || caughtFails > 0 {
 		report = append(report, fmt.Sprintf("leftovers: translated %d clusters, %d failures", caught, caughtFails))
@@ -251,10 +292,48 @@ func RunRefresh(cfg *Config, store *Store) string {
 	return out
 }
 
+// untranslatedExclude lists the category files excluded from translation
+// (e.g. categories written in Japanese and never translated).
+func untranslatedExclude(cfg *Config) []string {
+	var exclude []string
+	for _, cat := range cfg.Categories {
+		if !cat.Translate {
+			exclude = append(exclude, cat.File)
+		}
+	}
+	return exclude
+}
+
 // catchUpLimit bounds how many leftover untranslated clusters from older
 // batches one refresh run picks up, so a large backlog cannot stretch the
 // daily run indefinitely. The rest stays for the next run.
 const catchUpLimit = 20
+
+// RunTranslateOnly retries untranslated clusters without fetching new
+// batches. Kagi News ships new batches about once a day, but retrying
+// failures only daily would leave them stranded for up to a day, so the
+// resident server runs this hourly. It returns an empty string when there
+// is nothing to translate, so the hourly scheduler can stay silent.
+func RunTranslateOnly(cfg *Config, store *Store, trans Translator) string {
+	release, err := refreshLock(cfg)
+	if err != nil {
+		return "another refresh is already running"
+	}
+	defer release()
+	exclude := untranslatedExclude(cfg)
+	pending, err := store.UntranslatedAll(exclude)
+	if err != nil {
+		return fmt.Sprintf("list untranslated: %v", err)
+	}
+	if len(pending) == 0 {
+		return ""
+	}
+	start := time.Now()
+	translated, failures := translateCatchUp(store, trans, exclude, catchUpLimit)
+	out := fmt.Sprintf("translate sweep done in %s: translated %d clusters, %d failures", time.Since(start).Round(time.Second), translated, failures)
+	log.Print(out)
+	return out
+}
 
 // translateCatchUp translates untranslated clusters of older batches (the
 // caller excludes categories not marked for translation). It stops after
@@ -275,6 +354,9 @@ func translateCatchUp(store *Store, trans Translator, excludeFiles []string, lim
 			failures++
 			consecutive++
 			log.Printf("catch-up (cluster %s): %v", truncate(c.Title, 40), err)
+			if err := store.MarkFailed(c.ID); err != nil {
+				log.Printf("mark failed (cluster %s): %v", truncate(c.Title, 40), err)
+			}
 			if consecutive >= 3 {
 				log.Printf("3 consecutive failures, stopping catch-up")
 				return translated, failures
@@ -306,12 +388,11 @@ func RunBackfill(cfg *Config, store *Store) string {
 	if err != nil {
 		return fmt.Sprintf("translator init: %v", err)
 	}
-	var exclude []string
-	for _, cat := range cfg.Categories {
-		if !cat.Translate {
-			exclude = append(exclude, cat.File)
-		}
+	// 自動リトライが見切りをつけたクラスタももう一度試す
+	if err := store.ClearAttempts(); err != nil {
+		return fmt.Sprintf("clear attempts: %v", err)
 	}
+	exclude := untranslatedExclude(cfg)
 	pending, err := store.UntranslatedAll(exclude)
 	if err != nil {
 		return fmt.Sprintf("list untranslated: %v", err)
@@ -353,6 +434,9 @@ func translatePending(store *Store, trans Translator, batchID int64) (translated
 			failures++
 			consecutive++
 			log.Printf("translate (cluster %s): %v", truncate(c.Title, 40), err)
+			if err := store.MarkFailed(c.ID); err != nil {
+				log.Printf("mark failed (cluster %s): %v", truncate(c.Title, 40), err)
+			}
 			if consecutive >= 3 {
 				log.Printf("3 consecutive failures, stopping this category")
 				return translated, failures
