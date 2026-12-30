@@ -357,9 +357,8 @@ function renderList() {
     toggle.type = 'button';
     toggle.className = 'read-toggle' + (isRead ? ' is-read' : '');
     toggle.setAttribute('aria-label', isRead ? '既読を解除' : '既読にする');
-    toggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">'
-      + '<circle class="ring" cx="12" cy="12" r="10"/>'
-      + '<path class="check" d="M7.5 12.5l3 3 6-6.5"/></svg>';
+    toggle.innerHTML = '<svg viewBox="0 0 19 19" aria-hidden="true">'
+      + '<path fill-rule="evenodd" clip-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z"/></svg>';
     toggle.addEventListener('click', (e) => {
       // 行クリック（詳細を開く）と区別する
       e.stopPropagation();

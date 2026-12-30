@@ -438,4 +438,18 @@ describe('リグレッションの留め金', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect($$('#list li')[0].querySelector('div').textContent).toBe('翻訳見出し');
   });
+
+  it('既読チェックの色は本家と同じ(未読 #cfcfd1、既読 #7BA3FF+縁取り #427AFC)', () => {
+    // 本家 news.kagi.com のトグルは未読が primary-200(#cfcfd1)の塗り丸、
+    // 既読が fill #7BA3FF / stroke #427AFC。CSS で直接断言して取りこぼさない
+    const css = readFileSync('internal/kaginews/web/style.css', 'utf8');
+    expect(css).toMatch(/#list \.read-toggle path \{\s*fill:\s*#cfcfd1;\s*stroke:\s*none;\s*\}/);
+    expect(css).toMatch(/#list \.read-toggle\.is-read path \{\s*fill:\s*#7BA3FF;\s*stroke:\s*#427AFC;\s*\}/);
+  });
+
+  it('既読チェックのSVGは本家と同じ evenodd の丸+チェックパス', () => {
+    const js = readFileSync('internal/kaginews/web/app.js', 'utf8');
+    expect(js).toContain('fill-rule="evenodd"');
+    expect(js).toContain('M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293');
+  });
 });

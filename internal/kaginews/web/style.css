@@ -74,8 +74,10 @@ main {
 #list .src { font-size: 12px; color: var(--muted); }
 
 /* 既読未読。行の右端に丸チェックを置く（Kagi News 本家と同じ配置）。
-   未読は薄いリング、既読はグレーの塗り丸＋白チェック。既読行はタイトルが
-   薄くなる。タッチ領域は40px確保し、アイコン自体は24pxで中央に置く */
+   色と形も本家どおり: 未読は薄いグレーの塗り丸（本家 primary-200 相当の
+   #cfcfd1）でチェックは evenodd の切り抜き、既読は #7BA3FF の塗りに
+   #427AFC の縁取り。既読行はタイトルが薄くなる。
+   タッチ領域は40px確保し、アイコン自体は24pxで中央に置く */
 #list li.is-read .title,
 #list li.is-read .src { color: var(--muted); }
 #list .read-toggle {
@@ -90,22 +92,8 @@ main {
   cursor: pointer;
 }
 #list .read-toggle svg { display: block; width: 24px; height: 24px; margin: auto; }
-#list .read-toggle .ring {
-  fill: none;
-  stroke: var(--muted);
-  stroke-width: 1.6;
-  opacity: 0.45;
-}
-#list .read-toggle .check {
-  fill: none;
-  stroke: #fff;
-  stroke-width: 2.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  visibility: hidden;
-}
-#list .read-toggle.is-read .ring { fill: #a8a8ad; stroke: #a8a8ad; opacity: 1; }
-#list .read-toggle.is-read .check { visibility: visible; }
+#list .read-toggle path { fill: #cfcfd1; stroke: none; }
+#list .read-toggle.is-read path { fill: #7BA3FF; stroke: #427AFC; }
 
 #detail {
   background: var(--card);
