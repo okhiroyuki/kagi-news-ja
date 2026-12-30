@@ -1,11 +1,17 @@
 package kaginews
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -102,5 +108,163 @@ func TestFMTranslatorContextCanceled(t *testing.T) {
 	_, _, err := tr.Translate(ctx, "T", "S")
 	if err == nil {
 		t.Fatal("want error when the context is canceled")
+	}
+}
+
+func TestFMTranslatorRefusalIsNotRetried(t *testing.T) {
+	// 拒否は恒久的なので再試行せず 1 回で返ることを確かめる
+	counter := filepath.Join(t.TempDir(), "count")
+	script := fmt.Sprintf(`
+C=$(cat %q 2>/dev/null || echo 0)
+C=$((C+1))
+echo "$C" > %q
+echo "Error: The model refused to answer." >&2
+exit 1
+`, counter, counter)
+	tr := newTestTranslator(t, script)
+	_, _, err := tr.Translate(context.Background(), "T", "S")
+	if err == nil || !errors.Is(err, ErrRefused) {
+		t.Fatalf("want ErrRefused, got %v", err)
+	}
+	n, _ := os.ReadFile(counter)
+	if strings.TrimSpace(string(n)) != "1" {
+		t.Errorf("refusal should not be retried, ran %s times", n)
+	}
+}
+
+// countingTranslator records calls and returns canned results, to observe
+// which translator a ChainTranslator routes to.
+type countingTranslator struct {
+	calls int
+	title string
+	err   error
+}
+
+func (t *countingTranslator) Translate(context.Context, string, string) (string, string, error) {
+	t.calls++
+	if t.err != nil {
+		return "", "", t.err
+	}
+	return t.title, "要約", nil
+}
+
+func TestChainTranslatorFallsBackOnlyOnRefusal(t *testing.T) {
+	fm := &countingTranslator{err: fmt.Errorf("fm respond: %w: refused", ErrRefused)}
+	ollama := &countingTranslator{title: "代替"}
+	chain := NewChainTranslator(fm, ollama)
+	title, _, err := chain.Translate(context.Background(), "T", "S")
+	if err != nil {
+		t.Fatalf("Translate: %v", err)
+	}
+	if fm.calls != 1 || ollama.calls != 1 {
+		t.Errorf("calls: fm=%d ollama=%d; want 1, 1", fm.calls, ollama.calls)
+	}
+	if title != "代替" {
+		t.Errorf("title = %q; want 代替", title)
+	}
+
+	// 拒否以外の一次エラーはフォールバックに回さずそのまま返る
+	fm = &countingTranslator{err: fmt.Errorf("fm respond: timed out")}
+	ollama = &countingTranslator{title: "代替"}
+	chain = NewChainTranslator(fm, ollama)
+	_, _, err = chain.Translate(context.Background(), "T", "S")
+	if err == nil || ollama.calls != 0 {
+		t.Errorf("non-refusal error should not fall back: err=%v ollama=%d", err, ollama.calls)
+	}
+
+	// 一次成功時はフォールバックを呼ばない
+	fm = &countingTranslator{title: "一次"}
+	ollama = &countingTranslator{title: "代替"}
+	chain = NewChainTranslator(fm, ollama)
+	title, _, _ = chain.Translate(context.Background(), "T", "S")
+	if title != "一次" || ollama.calls != 0 {
+		t.Errorf("primary success should not touch fallback: title=%q ollama=%d", title, ollama.calls)
+	}
+}
+
+func TestOllamaTranslatorSuccess(t *testing.T) {
+	var got ollamaChatRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			t.Errorf("path = %q", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		fmt.Fprint(w, `{"message":{"role":"assistant","content":"{\"title\":\"見出し\",\"summary\":\"本文\"}"}}`)
+	}))
+	defer srv.Close()
+
+	tr := NewOllamaTranslator(srv.URL, "test-model")
+	title, summary, err := tr.Translate(context.Background(), "T", "S")
+	if err != nil {
+		t.Fatalf("Translate: %v", err)
+	}
+	if title != "見出し" || summary != "本文" {
+		t.Errorf("unexpected output: %q, %q", title, summary)
+	}
+	if got.Model != "test-model" {
+		t.Errorf("model = %q; want test-model", got.Model)
+	}
+	if len(got.Messages) != 2 || got.Messages[0].Role != "system" {
+		t.Errorf("messages = %+v", got.Messages)
+	}
+	// encoding/json が RawMessage を圧縮するため、compact 同士で比較する
+	var want bytes.Buffer
+	if err := json.Compact(&want, []byte(fmSchema)); err != nil {
+		t.Fatalf("compact schema: %v", err)
+	}
+	if string(got.Format) != want.String() {
+		t.Errorf("format = %s; want schema", got.Format)
+	}
+}
+
+func TestOllamaTranslatorNormalizesFullWidthBrackets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"message":{"role":"assistant","content":"{\"title\":\"見出し\",\"summary\":\"報道によると［rte.ie#1］のとおり。\"}"}}`)
+	}))
+	defer srv.Close()
+
+	tr := NewOllamaTranslator(srv.URL, "test-model")
+	_, summary, err := tr.Translate(context.Background(), "T", "S")
+	if err != nil {
+		t.Fatalf("Translate: %v", err)
+	}
+	if !strings.Contains(summary, "[rte.ie#1]") || strings.ContainsAny(summary, "［］") {
+		t.Errorf("brackets not normalized: %q", summary)
+	}
+}
+
+func TestOllamaTranslatorRetriesServerError(t *testing.T) {
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&hits, 1) < 2 {
+			http.Error(w, "loading model", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, `{"message":{"role":"assistant","content":"{\"title\":\"見出し\",\"summary\":\"本文\"}"}}`)
+	}))
+	defer srv.Close()
+
+	tr := NewOllamaTranslator(srv.URL, "test-model")
+	title, _, err := tr.Translate(context.Background(), "T", "S")
+	if err != nil {
+		t.Fatalf("Translate should recover on retry: %v", err)
+	}
+	if title != "見出し" {
+		t.Errorf("title = %q", title)
+	}
+}
+
+func TestOllamaTranslatorHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	tr := NewOllamaTranslator(srv.URL, "test-model")
+	_, _, err := tr.Translate(context.Background(), "T", "S")
+	if err == nil || !strings.Contains(err.Error(), "http 500") {
+		t.Errorf("want http 500 error, got %v", err)
 	}
 }

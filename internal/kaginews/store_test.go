@@ -143,3 +143,51 @@ func TestStoreMarkTranslated(t *testing.T) {
 		t.Errorf("PendingCount = %d, %v; want 1", n, err)
 	}
 }
+
+func TestStoreUntranslatedAllSpansBatches(t *testing.T) {
+	s := openTestStore(t)
+	// world バッチを 2 回(旧・新)投入し、tech バッチも 1 回入れる
+	if id, err := s.InsertBatch("world", sampleBatch(1700000000), nil); err != nil || id == 0 {
+		t.Fatalf("first InsertBatch = %d, %v", id, err)
+	}
+	newer := sampleBatch(1700086400)
+	newer.Clusters = newer.Clusters[:1]
+	if id, err := s.InsertBatch("world", newer, nil); err != nil || id == 0 {
+		t.Fatalf("second InsertBatch = %d, %v", id, err)
+	}
+	tech := sampleBatch(1700000001)
+	tech.Category = "tech"
+	tech.Clusters = tech.Clusters[:1]
+	if id, err := s.InsertBatch("tech", tech, nil); err != nil || id == 0 {
+		t.Fatalf("tech InsertBatch = %d, %v", id, err)
+	}
+	// 1 件だけ翻訳済みにする
+	first, err := s.UntranslatedClusters(1)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("UntranslatedClusters = %d, %v; want 2", len(first), err)
+	}
+	if err := s.MarkTranslated(first[0].ID, "タイトル", "要約"); err != nil {
+		t.Fatalf("MarkTranslated: %v", err)
+	}
+
+	// 全バッチ横断で未翻訳が列挙される(旧バッチ 1 + 新バッチ 1 + tech 1)
+	all, err := s.UntranslatedAll(nil)
+	if err != nil {
+		t.Fatalf("UntranslatedAll: %v", err)
+	}
+	if len(all) != 3 {
+		t.Fatalf("UntranslatedAll = %d, %v; want 3", len(all), err)
+	}
+	if all[0].ID >= all[1].ID {
+		t.Errorf("UntranslatedAll should be ordered by id: %d, %d", all[0].ID, all[1].ID)
+	}
+
+	// 除外カテゴリ(file 名)の指定で tech を外せる
+	filtered, err := s.UntranslatedAll([]string{"tech"})
+	if err != nil || len(filtered) != 2 {
+		t.Fatalf("UntranslatedAll(exclude tech) = %d, %v; want 2", len(filtered), err)
+	}
+	if filtered[0].Title != "T2" { // 旧バッチの未翻訳クラスタ
+		t.Errorf("unexpected cluster: %+v", filtered[0])
+	}
+}

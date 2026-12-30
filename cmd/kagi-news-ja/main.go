@@ -11,6 +11,7 @@ import (
 
 func main() {
 	refresh := flag.Bool("refresh", false, "fetch Kagi News, translate untranslated clusters, then exit")
+	backfill := flag.Bool("backfill", false, "translate every untranslated cluster of translated categories, then exit")
 	configPath := flag.String("config", "config.json", "path to config file")
 	flag.Parse()
 
@@ -26,6 +27,11 @@ func main() {
 
 	if *refresh {
 		kaginews.RunRefresh(cfg, db)
+		return
+	}
+
+	if *backfill {
+		log.Print(kaginews.RunBackfill(cfg, db))
 		return
 	}
 

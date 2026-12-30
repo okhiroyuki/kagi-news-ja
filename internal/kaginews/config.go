@@ -16,10 +16,12 @@ type Category struct {
 
 // Config mirrors config.json.
 type Config struct {
-	Port       int        `json:"port"`
-	DBPath     string     `json:"db_path"`
-	BasePath   string     `json:"base_path"` // e.g. "/news" when served under a path prefix
-	Categories []Category `json:"categories"`
+	Port        int        `json:"port"`
+	DBPath      string     `json:"db_path"`
+	BasePath    string     `json:"base_path"`    // e.g. "/news" when served under a path prefix
+	OllamaURL   string     `json:"ollama_url"`   // fallback translator: Ollama server URL
+	OllamaModel string     `json:"ollama_model"` // fallback translator: model name; empty disables the fallback
+	Categories  []Category `json:"categories"`
 }
 
 // LoadConfig reads and validates the config file.
@@ -37,6 +39,9 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if cfg.DBPath == "" {
 		cfg.DBPath = "kagi-news.db"
+	}
+	if cfg.OllamaURL == "" {
+		cfg.OllamaURL = "http://127.0.0.1:11434"
 	}
 	if len(cfg.Categories) == 0 {
 		return nil, fmt.Errorf("%s has no categories", path)

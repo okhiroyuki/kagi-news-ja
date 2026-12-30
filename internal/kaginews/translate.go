@@ -1,9 +1,13 @@
 package kaginews
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +19,12 @@ import (
 type Translator interface {
 	Translate(ctx context.Context, title, summary string) (titleJa, summaryJa string, err error)
 }
+
+// ErrRefused indicates a permanent refusal by the primary model (e.g. the
+// on-device Apple Foundation Model declining sensitive news content).
+// Retrying cannot succeed, so callers use it to switch to a fallback
+// translator instead of burning retries.
+var ErrRefused = errors.New("model refused to answer")
 
 const translateInstructions = `あなたはプロの英日翻訳者です。入力は英語のニュース見出し(TITLE)と要約(SUMMARY)です。
 - TITLE と SUMMARY を自然で読みやすい日本語に翻訳する。
@@ -85,6 +95,11 @@ func (t *FMTranslator) Translate(ctx context.Context, title, summary string) (st
 		if err == nil {
 			return titleJa, summaryJa, nil
 		}
+		// 恒久拒否は再試行で変わらない。リトライを潰さず呼び出し元に
+		// フォールバックの機会を渡す
+		if errors.Is(err, ErrRefused) {
+			return "", "", err
+		}
 		if ctx.Err() != nil {
 			return "", "", err
 		}
@@ -122,6 +137,11 @@ func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, stri
 			return "", "", fmt.Errorf("fm respond: timed out or canceled")
 		}
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			// Apple FM のガードレールによる恒久拒否は ErrRefused として
+			// マークする（チェーンのフォールバック判定に使う）
+			if strings.Contains(msg, "refused to answer") {
+				return "", "", fmt.Errorf("fm respond: %w: %s", ErrRefused, msg)
+			}
 			return "", "", fmt.Errorf("fm respond: %w: %s", err, msg)
 		}
 		return "", "", fmt.Errorf("fm respond: %w", err)
@@ -131,4 +151,153 @@ func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, stri
 		return "", "", fmt.Errorf("fm respond: parse output: %w (%.200s)", err, out)
 	}
 	return parsed.Title, parsed.Summary, nil
+}
+
+// OllamaTranslator calls a local LLM served by Ollama (/api/chat) and is used
+// as the fallback translator when the primary model refuses content. The
+// model is loaded on demand by Ollama and unloaded after its idle timeout,
+// so no memory is held while translation is not running.
+type OllamaTranslator struct {
+	url    string // e.g. http://127.0.0.1:11434
+	model  string // e.g. qwen3:4b-instruct
+	client *http.Client
+}
+
+// NewOllamaTranslator returns a ready translator for the given Ollama server.
+func NewOllamaTranslator(url, model string) *OllamaTranslator {
+	return &OllamaTranslator{
+		url:    strings.TrimSuffix(url, "/"),
+		model:  model,
+		client: &http.Client{Timeout: 90 * time.Second},
+	}
+}
+
+type ollamaChatRequest struct {
+	Model    string          `json:"model"`
+	Messages []ollamaMessage `json:"messages"`
+	Stream   bool            `json:"stream"`
+	Format   json.RawMessage `json:"format"`
+	Options  ollamaOptions   `json:"options"`
+}
+
+type ollamaMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type ollamaOptions struct {
+	Temperature float64 `json:"temperature"`
+}
+
+type ollamaChatResponse struct {
+	Message ollamaMessage `json:"message"`
+}
+
+// Translate posts one chat request. Transient failures (server restarting,
+// model being reloaded) are retried up to 3 times with the shared backoff.
+func (t *OllamaTranslator) Translate(ctx context.Context, title, summary string) (string, string, error) {
+	body := ollamaChatRequest{
+		Model: t.model,
+		Messages: []ollamaMessage{
+			{Role: "system", Content: translateInstructions},
+			{Role: "user", Content: "TITLE: " + title + "\n\nSUMMARY:\n" + summary},
+		},
+		Stream:  false,
+		Format:  json.RawMessage(fmSchema),
+		Options: ollamaOptions{Temperature: 0.2},
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return "", "", fmt.Errorf("ollama chat: %w", err)
+	}
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if attempt > 1 {
+			select {
+			case <-ctx.Done():
+				return "", "", fmt.Errorf("ollama chat: canceled: %w", ctx.Err())
+			case <-time.After(backoff(attempt)):
+			}
+		}
+		titleJa, summaryJa, err := t.tryOnce(ctx, payload)
+		if err == nil {
+			return titleJa, summaryJa, nil
+		}
+		if ctx.Err() != nil {
+			return "", "", err
+		}
+		lastErr = err
+	}
+	return "", "", lastErr
+}
+
+func (t *OllamaTranslator) tryOnce(ctx context.Context, payload []byte) (string, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url+"/api/chat", bytes.NewReader(payload))
+	if err != nil {
+		return "", "", fmt.Errorf("ollama chat: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("ollama chat: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		return "", "", fmt.Errorf("ollama chat: http %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	var chat ollamaChatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&chat); err != nil {
+		return "", "", fmt.Errorf("ollama chat: decode response: %w", err)
+	}
+	var parsed fmOutput
+	if err := json.Unmarshal([]byte(chat.Message.Content), &parsed); err != nil {
+		return "", "", fmt.Errorf("ollama chat: parse output: %w (%.200s)", err, chat.Message.Content)
+	}
+	// 一部のモデルは出典マーカーの半角括弧を全角化してしまう。UI 側は
+	// マーカーをそのまま表示するため、半角へ戻して FM の出力と揃える
+	title := normalizeBrackets(parsed.Title)
+	summary := normalizeBrackets(parsed.Summary)
+	return title, summary, nil
+}
+
+// normalizeBrackets maps full-width brackets used by some CJK models back to
+// ASCII so that source markers like [rte.ie#1] keep one uniform style.
+func normalizeBrackets(s string) string {
+	return strings.NewReplacer("［", "[", "］", "]").Replace(s)
+}
+
+// ChainTranslator tries the primary translator and falls back when the
+// primary returns a permanent refusal. Any other primary error is passed
+// through unchanged, leaving the cluster for the next refresh run.
+type ChainTranslator struct {
+	primary  Translator
+	fallback Translator
+}
+
+func NewChainTranslator(primary, fallback Translator) *ChainTranslator {
+	return &ChainTranslator{primary: primary, fallback: fallback}
+}
+
+func (t *ChainTranslator) Translate(ctx context.Context, title, summary string) (string, string, error) {
+	titleJa, summaryJa, err := t.primary.Translate(ctx, title, summary)
+	if err == nil || !errors.Is(err, ErrRefused) {
+		return titleJa, summaryJa, err
+	}
+	return t.fallback.Translate(ctx, title, summary)
+}
+
+// NewTranslatorForConfig builds the translator used by refresh and backfill:
+// the on-device Apple FM as primary, plus the configured Ollama model as a
+// fallback for content the FM permanently refuses. An empty ollama_model
+// keeps the FM-only behavior.
+func NewTranslatorForConfig(cfg *Config) (Translator, error) {
+	primary, err := NewFMTranslator()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.OllamaModel == "" {
+		return primary, nil
+	}
+	return NewChainTranslator(primary, NewOllamaTranslator(cfg.OllamaURL, cfg.OllamaModel)), nil
 }

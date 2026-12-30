@@ -23,7 +23,7 @@ type server struct {
 }
 
 func NewServer(cfg *Config, store *Store) *server {
-	trans, err := NewFMTranslator()
+	trans, err := NewTranslatorForConfig(cfg)
 	if err != nil {
 		log.Fatalf("translator: %v", err)
 	}
@@ -187,7 +187,7 @@ func RunRefresh(cfg *Config, store *Store) string {
 		return "another refresh is already running"
 	}
 	defer release()
-	trans, err := NewFMTranslator()
+	trans, err := NewTranslatorForConfig(cfg)
 	if err != nil {
 		return fmt.Sprintf("translator init: %v", err)
 	}
@@ -237,6 +237,49 @@ func RunRefresh(cfg *Config, store *Store) string {
 	out := fmt.Sprintf("refresh done in %s: %s", time.Since(start).Round(time.Second), join(report, "; "))
 	log.Print(out)
 	return out
+}
+
+// RunBackfill translates every untranslated cluster across all batches,
+// excluding categories not marked for translation, and returns a report.
+// It is the one-shot mode for cleaning up leftovers such as clusters the
+// primary model permanently refused before the fallback translator existed.
+func RunBackfill(cfg *Config, store *Store) string {
+	release, err := refreshLock(cfg)
+	if err != nil {
+		return "another refresh is already running"
+	}
+	defer release()
+	trans, err := NewTranslatorForConfig(cfg)
+	if err != nil {
+		return fmt.Sprintf("translator init: %v", err)
+	}
+	var exclude []string
+	for _, cat := range cfg.Categories {
+		if !cat.Translate {
+			exclude = append(exclude, cat.File)
+		}
+	}
+	pending, err := store.UntranslatedAll(exclude)
+	if err != nil {
+		return fmt.Sprintf("list untranslated: %v", err)
+	}
+	start := time.Now()
+	translated, failures := 0, 0
+	for _, c := range pending {
+		titleJa, summaryJa, err := trans.Translate(context.Background(), c.Title, c.Summary)
+		if err != nil {
+			failures++
+			log.Printf("backfill (cluster %s): %v", truncate(c.Title, 40), err)
+			continue
+		}
+		if err := store.MarkTranslated(c.ID, titleJa, summaryJa); err != nil {
+			failures++
+			log.Printf("backfill save (cluster %s): %v", truncate(c.Title, 40), err)
+			continue
+		}
+		translated++
+	}
+	return fmt.Sprintf("backfill done in %s: translated %d clusters, %d failures", time.Since(start).Round(time.Second), translated, failures)
 }
 
 // translatePending translates untranslated clusters of a batch in display

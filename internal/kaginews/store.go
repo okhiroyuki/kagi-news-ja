@@ -3,6 +3,7 @@ package kaginews
 import (
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -143,6 +144,40 @@ func (s *Store) UntranslatedClusters(batchID int64) ([]UntranslatedCluster, erro
 SELECT id, title, summary FROM clusters
 WHERE batch_id = ? AND title_ja IS NULL
 ORDER BY cluster_number`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UntranslatedCluster
+	for rows.Next() {
+		var c UntranslatedCluster
+		if err := rows.Scan(&c.ID, &c.Title, &c.Summary); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// UntranslatedAll lists every untranslated cluster across all batches,
+// excluding the given category files (e.g. categories written in Japanese
+// and never translated). Used by the one-shot backfill mode.
+func (s *Store) UntranslatedAll(excludeFiles []string) ([]UntranslatedCluster, error) {
+	query := `
+SELECT c.id, c.title, c.summary FROM clusters c
+JOIN batches b ON b.id = c.batch_id
+WHERE c.title_ja IS NULL`
+	args := []any{}
+	if len(excludeFiles) > 0 {
+		placeholders := make([]string, len(excludeFiles))
+		for i, f := range excludeFiles {
+			placeholders[i] = "?"
+			args = append(args, f)
+		}
+		query += " AND b.category NOT IN (" + strings.Join(placeholders, ",") + ")"
+	}
+	query += " ORDER BY c.id"
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
