@@ -164,6 +164,9 @@ func (t *FMTranslator) tryOnce(ctx context.Context, prompt string) (string, stri
 	if err := json.Unmarshal(out, &parsed); err != nil {
 		return "", "", fmt.Errorf("fm respond: parse output: %w (%.200s)", err, out)
 	}
+	if err := emptyOutputError(parsed); err != nil {
+		return "", "", fmt.Errorf("fm respond: %w", err)
+	}
 	return parsed.Title, parsed.Summary, nil
 }
 
@@ -272,7 +275,20 @@ func (t *OllamaTranslator) tryOnce(ctx context.Context, payload []byte) (string,
 	// マーカーをそのまま表示するため、半角へ戻して FM の出力と揃える
 	title := normalizeBrackets(parsed.Title)
 	summary := normalizeBrackets(parsed.Summary)
+	if err := emptyOutputError(fmOutput{Title: title, Summary: summary}); err != nil {
+		return "", "", fmt.Errorf("ollama chat: %w", err)
+	}
 	return title, summary, nil
+}
+
+// emptyOutputError treats an empty title or summary as a failed translation.
+// Saving it would leave a cluster that is marked translated yet shows blank,
+// and the untranslated-cluster queries would never pick it up again.
+func emptyOutputError(o fmOutput) error {
+	if strings.TrimSpace(o.Title) == "" || strings.TrimSpace(o.Summary) == "" {
+		return fmt.Errorf("empty output (title %d chars, summary %d chars)", len(o.Title), len(o.Summary))
+	}
+	return nil
 }
 
 // normalizeBrackets maps full-width brackets used by some CJK models back to

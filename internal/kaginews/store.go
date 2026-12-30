@@ -142,7 +142,7 @@ type UntranslatedCluster struct {
 func (s *Store) UntranslatedClusters(batchID int64) ([]UntranslatedCluster, error) {
 	rows, err := s.db.Query(`
 SELECT id, title, summary FROM clusters
-WHERE batch_id = ? AND title_ja IS NULL
+WHERE batch_id = ? AND (title_ja IS NULL OR title_ja = '')
 ORDER BY cluster_number`, batchID)
 	if err != nil {
 		return nil, err
@@ -161,12 +161,13 @@ ORDER BY cluster_number`, batchID)
 
 // UntranslatedAll lists every untranslated cluster across all batches,
 // excluding the given category files (e.g. categories written in Japanese
-// and never translated). Used by the one-shot backfill mode.
+// and never translated). Used by the one-shot backfill mode and by the
+// catch-up phase of RunRefresh.
 func (s *Store) UntranslatedAll(excludeFiles []string) ([]UntranslatedCluster, error) {
 	query := `
 SELECT c.id, c.title, c.summary FROM clusters c
 JOIN batches b ON b.id = c.batch_id
-WHERE c.title_ja IS NULL`
+WHERE (c.title_ja IS NULL OR c.title_ja = '')`
 	args := []any{}
 	if len(excludeFiles) > 0 {
 		placeholders := make([]string, len(excludeFiles))
@@ -240,7 +241,9 @@ FROM clusters WHERE batch_id = ? ORDER BY cluster_number`, batchID)
 		}
 		v.TitleJa = titleJa.String
 		v.SummaryJa = summaryJa.String
-		v.Translated = titleJa.Valid && summaryJa.Valid
+		// 空文字の翻訳は翻訳失敗として保存されてしまうことがあるため、
+		// 未翻訳（英語表示）として扱う
+		v.Translated = titleJa.Valid && summaryJa.Valid && strings.TrimSpace(titleJa.String) != ""
 		v.Raw = json.RawMessage(raw)
 		var c KagiCluster
 		if json.Unmarshal(v.Raw, &c) == nil {
@@ -258,6 +261,6 @@ func (s *Store) PendingCount(category string) (int, error) {
 	err := s.db.QueryRow(`
 SELECT COUNT(*) FROM clusters c
 JOIN latest l ON l.batch_id = c.batch_id
-WHERE l.category = ? AND c.title_ja IS NULL`, category).Scan(&n)
+WHERE l.category = ? AND (c.title_ja IS NULL OR c.title_ja = '')`, category).Scan(&n)
 	return n, err
 }

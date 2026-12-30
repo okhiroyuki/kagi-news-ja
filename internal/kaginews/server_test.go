@@ -1,6 +1,8 @@
 package kaginews
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +29,105 @@ func newTestServer(t *testing.T, basePath string) *httptest.Server {
 	ts := httptest.NewServer(NewServer(cfg, store))
 	t.Cleanup(ts.Close)
 	return ts
+}
+
+// fakeTranslator counts Translate calls and always succeeds (or always
+// fails with err) without touching any model.
+type fakeTranslator struct {
+	title, summary string
+	calls          int
+	err            error
+}
+
+func (f *fakeTranslator) Translate(ctx context.Context, title, summary string) (string, string, error) {
+	f.calls++
+	if f.err != nil {
+		return "", "", f.err
+	}
+	return f.title, f.summary, nil
+}
+
+func TestCatchUpTranslatesOldBatchLeftovers(t *testing.T) {
+	s := openTestStore(t)
+	// 旧バッチに未翻訳が 2 件、新バッチに 1 件ある状態を作る
+	if id, err := s.InsertBatch("world", sampleBatch(1700000000), nil); err != nil || id == 0 {
+		t.Fatalf("first InsertBatch = %d, %v", id, err)
+	}
+	oldPending, err := s.UntranslatedClusters(1)
+	if err != nil || len(oldPending) != 2 {
+		t.Fatalf("old UntranslatedClusters = %d, %v; want 2", len(oldPending), err)
+	}
+	newer := sampleBatch(1700086400)
+	newer.Clusters = newer.Clusters[:1]
+	if id, err := s.InsertBatch("world", newer, nil); err != nil || id == 0 {
+		t.Fatalf("second InsertBatch = %d, %v", id, err)
+	}
+
+	trans := &fakeTranslator{title: "見出し", summary: "本文"}
+	translated, failures := translateCatchUp(s, trans, nil, catchUpLimit)
+	// 旧バッチ 2 件 + 新バッチ 1 件、合計 3 件が巻き取られる
+	if translated != 3 || failures != 0 {
+		t.Errorf("translateCatchUp = (%d, %d); want (3, 0)", translated, failures)
+	}
+	pending, err := s.UntranslatedAll(nil)
+	if err != nil || len(pending) != 0 {
+		t.Errorf("UntranslatedAll after catch-up = %d, %v; want 0", len(pending), err)
+	}
+}
+
+func TestCatchUpStopsAfterLimit(t *testing.T) {
+	s := openTestStore(t)
+	batch := sampleBatch(1700000000)
+	batch.Clusters = append(batch.Clusters,
+		KagiCluster{ClusterNumber: 3, Title: "T3", ShortSummary: "S3"},
+		KagiCluster{ClusterNumber: 4, Title: "T4", ShortSummary: "S4"})
+	if id, err := s.InsertBatch("world", batch, nil); err != nil || id == 0 {
+		t.Fatalf("InsertBatch = %d, %v", id, err)
+	}
+
+	trans := &fakeTranslator{title: "見出し", summary: "本文"}
+	translated, failures := translateCatchUp(s, trans, nil, 2)
+	if translated != 2 || failures != 0 {
+		t.Errorf("translateCatchUp = (%d, %d); want (2, 0)", translated, failures)
+	}
+	if trans.calls != 2 {
+		t.Errorf("Translate calls = %d; want 2", trans.calls)
+	}
+}
+
+func TestCatchUpStopsAfterThreeConsecutiveFailures(t *testing.T) {
+	s := openTestStore(t)
+	batch := sampleBatch(1700000000)
+	for i := 3; i <= 5; i++ {
+		batch.Clusters = append(batch.Clusters,
+			KagiCluster{ClusterNumber: i, Title: string(rune('A' + i)), ShortSummary: "S"})
+	}
+	if id, err := s.InsertBatch("world", batch, nil); err != nil || id == 0 {
+		t.Fatalf("InsertBatch = %d, %v", id, err)
+	}
+
+	// 常に失敗する翻訳者。3 連続失敗で打ち切ること
+	trans := &fakeTranslator{err: errors.New("boom")}
+	translated, failures := translateCatchUp(s, trans, nil, catchUpLimit)
+	if translated != 0 || failures != 3 {
+		t.Errorf("translateCatchUp = (%d, %d); want (0, 3)", translated, failures)
+	}
+	if trans.calls != 3 {
+		t.Errorf("Translate calls = %d; want 3", trans.calls)
+	}
+}
+
+func TestCatchUpExcludesNonTranslatedCategories(t *testing.T) {
+	s := openTestStore(t)
+	if id, err := s.InsertBatch("japan", sampleBatch(1700000000), nil); err != nil || id == 0 {
+		t.Fatalf("InsertBatch = %d, %v", id, err)
+	}
+
+	trans := &fakeTranslator{title: "見出し", summary: "本文"}
+	translated, failures := translateCatchUp(s, trans, []string{"japan"}, catchUpLimit)
+	if translated != 0 || failures != 0 || trans.calls != 0 {
+		t.Errorf("translateCatchUp = (%d, %d), calls %d; want no-op", translated, failures, trans.calls)
+	}
 }
 
 func TestServerCategories(t *testing.T) {

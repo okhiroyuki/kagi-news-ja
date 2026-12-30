@@ -101,6 +101,14 @@ func TestFMTranslatorParseError(t *testing.T) {
 	}
 }
 
+func TestFMTranslatorEmptyOutputIsNotSaved(t *testing.T) {
+	tr := newTestTranslator(t, `printf '{"title":"","summary":"要約"}'`)
+	_, _, err := tr.Translate(context.Background(), "T", "S")
+	if err == nil || !strings.Contains(err.Error(), "empty output") {
+		t.Errorf("want empty output error, got %v", err)
+	}
+}
+
 func TestFMTranslatorContextCanceled(t *testing.T) {
 	tr := newTestTranslator(t, `sleep 5`)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -253,6 +261,19 @@ func TestOllamaTranslatorNormalizesFullWidthBrackets(t *testing.T) {
 	}
 	if !strings.Contains(summary, "[rte.ie#1]") || strings.ContainsAny(summary, "［］") {
 		t.Errorf("brackets not normalized: %q", summary)
+	}
+}
+
+func TestOllamaTranslatorEmptyOutputIsNotSaved(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"message":{"role":"assistant","content":"{\"title\":\"見出し\",\"summary\":\"\"}"}}`)
+	}))
+	defer srv.Close()
+
+	tr := NewOllamaTranslator(srv.URL, "test-model")
+	_, _, err := tr.Translate(context.Background(), "T", "S")
+	if err == nil || !strings.Contains(err.Error(), "empty output") {
+		t.Errorf("want empty output error, got %v", err)
 	}
 }
 

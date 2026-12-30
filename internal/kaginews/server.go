@@ -234,9 +234,62 @@ func RunRefresh(cfg *Config, store *Store) string {
 			report = append(report, fmt.Sprintf("%s: translated %d clusters", cat.Name, n))
 		}
 	}
+	// 旧バッチに残った未翻訳は最新バッチの処理対象外なので、ここで
+	// 巻き取る。新バッチの到着で「次の実行で再試行」が失われるのを防ぐ
+	var exclude []string
+	for _, cat := range cfg.Categories {
+		if !cat.Translate {
+			exclude = append(exclude, cat.File)
+		}
+	}
+	caught, caughtFails := translateCatchUp(store, trans, exclude, catchUpLimit)
+	if caught > 0 || caughtFails > 0 {
+		report = append(report, fmt.Sprintf("leftovers: translated %d clusters, %d failures", caught, caughtFails))
+	}
 	out := fmt.Sprintf("refresh done in %s: %s", time.Since(start).Round(time.Second), join(report, "; "))
 	log.Print(out)
 	return out
+}
+
+// catchUpLimit bounds how many leftover untranslated clusters from older
+// batches one refresh run picks up, so a large backlog cannot stretch the
+// daily run indefinitely. The rest stays for the next run.
+const catchUpLimit = 20
+
+// translateCatchUp translates untranslated clusters of older batches (the
+// caller excludes categories not marked for translation). It stops after
+// 3 consecutive failures, like translatePending.
+func translateCatchUp(store *Store, trans Translator, excludeFiles []string, limit int) (translated, failures int) {
+	pending, err := store.UntranslatedAll(excludeFiles)
+	if err != nil {
+		log.Printf("list leftovers: %v", err)
+		return 0, 0
+	}
+	consecutive := 0
+	for _, c := range pending {
+		if translated >= limit {
+			return translated, failures
+		}
+		titleJa, summaryJa, err := trans.Translate(context.Background(), c.Title, c.Summary)
+		if err != nil {
+			failures++
+			consecutive++
+			log.Printf("catch-up (cluster %s): %v", truncate(c.Title, 40), err)
+			if consecutive >= 3 {
+				log.Printf("3 consecutive failures, stopping catch-up")
+				return translated, failures
+			}
+			continue
+		}
+		consecutive = 0
+		if err := store.MarkTranslated(c.ID, titleJa, summaryJa); err != nil {
+			log.Printf("catch-up save (cluster %s): %v", truncate(c.Title, 40), err)
+			failures++
+			continue
+		}
+		translated++
+	}
+	return translated, failures
 }
 
 // RunBackfill translates every untranslated cluster across all batches,

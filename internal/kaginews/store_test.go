@@ -144,6 +144,37 @@ func TestStoreMarkTranslated(t *testing.T) {
 	}
 }
 
+func TestStoreEmptyTranslationIsUntranslated(t *testing.T) {
+	s := openTestStore(t)
+	if id, err := s.InsertBatch("world", sampleBatch(1700000000), nil); err != nil || id == 0 {
+		t.Fatalf("InsertBatch = %d, %v", id, err)
+	}
+	// 空文字の翻訳が保存された場合も、未翻訳（英語表示のまま）として扱う
+	pending, err := s.UntranslatedClusters(1)
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("UntranslatedClusters = %d, %v; want 2", len(pending), err)
+	}
+	if err := s.MarkTranslated(pending[0].ID, "", ""); err != nil {
+		t.Fatalf("MarkTranslated: %v", err)
+	}
+	if got, err := s.UntranslatedClusters(1); err != nil || len(got) != 2 {
+		t.Errorf("UntranslatedClusters = %d, %v; want 2", len(got), err)
+	}
+	if n, err := s.PendingCount("world"); err != nil || n != 2 {
+		t.Errorf("PendingCount = %d, %v; want 2", n, err)
+	}
+	if all, err := s.UntranslatedAll(nil); err != nil || len(all) != 2 {
+		t.Errorf("UntranslatedAll = %d, %v; want 2", len(all), err)
+	}
+	clusters, _, err := s.LatestClusters("world")
+	if err != nil || len(clusters) != 2 {
+		t.Fatalf("LatestClusters = %d, %v", len(clusters), err)
+	}
+	if clusters[0].Translated {
+		t.Errorf("empty translation should not count as Translated")
+	}
+}
+
 func TestStoreUntranslatedAllSpansBatches(t *testing.T) {
 	s := openTestStore(t)
 	// world バッチを 2 回(旧・新)投入し、tech バッチも 1 回入れる
