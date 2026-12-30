@@ -29,6 +29,48 @@ type KagiCluster struct {
 	Articles      []Article `json:"articles"`
 }
 
+// ChaosDriver is one story Kagi News cites as a driver of the tension score.
+type ChaosDriver struct {
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
+// ChaosIndex is the World Tension Index (a daily 0-100 score of global
+// tension) that Kagi News publishes at api/batches/latest/chaos. It is
+// computed separately from the batch files and carries no batch timestamp;
+// LastUpdated is its freshness marker instead.
+type ChaosIndex struct {
+	Score       int           `json:"chaosIndex"`
+	Description string        `json:"chaosDescription"`
+	LastUpdated string        `json:"chaosLastUpdated"`
+	Drivers     []ChaosDriver `json:"drivers"`
+}
+
+// FetchChaos downloads the latest World Tension Index. A missing description
+// is an error: the score alone is not enough to store.
+func FetchChaos() (*ChaosIndex, error) {
+	resp, err := httpClient.Get(newsBaseURL + "api/batches/latest/chaos")
+	if err != nil {
+		return nil, fmt.Errorf("get chaos: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("get chaos: status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read chaos: %w", err)
+	}
+	var c ChaosIndex
+	if err := json.Unmarshal(body, &c); err != nil {
+		return nil, fmt.Errorf("parse chaos: %w", err)
+	}
+	if c.Description == "" {
+		return nil, fmt.Errorf("chaos: empty description")
+	}
+	return &c, nil
+}
+
 // KagiBatch is one category file's payload.
 type KagiBatch struct {
 	Category  string        `json:"category"`

@@ -269,6 +269,114 @@ func TestServerStaticFiles(t *testing.T) {
 	}
 }
 
+func TestServerChaosEmptyAndStored(t *testing.T) {
+	store := openTestStore(t)
+
+	// 空のときは null（UI は非表示にする）
+	cfg := &Config{
+		Port:       0,
+		DBPath:     filepath.Join(t.TempDir(), "unused.db"),
+		Categories: []Category{{Name: "World", File: "world.json", Translate: true}},
+	}
+	ts := httptest.NewServer(NewServer(cfg, store))
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Get(ts.URL + "/api/chaos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readAll(t, resp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(body) != "null" {
+		t.Errorf("empty /api/chaos = %d, %q", resp.StatusCode, body)
+	}
+
+	// 保存済みのときはスコア・日本語説明・ドライバーの絶対 URL を返す
+	if _, err := store.SaveChaos(sampleChaos("2026-12-30T12:00:11Z")); err != nil {
+		t.Fatalf("SaveChaos: %v", err)
+	}
+	if err := store.MarkChaosTranslated("キューバへの攻撃が主因。"); err != nil {
+		t.Fatalf("MarkChaosTranslated: %v", err)
+	}
+	resp, err = http.Get(ts.URL + "/api/chaos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = readAll(t, resp)
+	resp.Body.Close()
+	for _, want := range []string{
+		`"score":62`,
+		`"description_ja":"キューバへの攻撃が主因。"`,
+		`"translated":true`,
+		`"url":"https://news.kagi.com/world/x"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %s: %s", want, body)
+		}
+	}
+}
+
+func TestTranslateChaosWithChain(t *testing.T) {
+	s := openTestStore(t)
+	if _, err := s.SaveChaos(sampleChaos("2026-12-30T12:00:11Z")); err != nil {
+		t.Fatalf("SaveChaos: %v", err)
+	}
+
+	// primary が成功するときはフォールバックを使わない
+	primary := &fakeTranslator{title: "見出し", summary: "日本語の説明"}
+	if line := translateChaos(s, &TranslatorPair{Primary: primary}); !strings.Contains(line, "translated") {
+		t.Errorf("report = %q; want translated", line)
+	}
+	v, err := s.LatestChaos()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.DescriptionJa != "日本語の説明" || !v.Translated {
+		t.Errorf("unexpected view: %+v", v)
+	}
+	if p, _ := s.UntranslatedChaos(); p != nil {
+		t.Errorf("pending remains: %+v", p)
+	}
+
+	// primary が失敗するときは fallback が拾う
+	if _, err := s.SaveChaos(sampleChaos("2026-12-31T12:00:11Z")); err != nil {
+		t.Fatalf("SaveChaos: %v", err)
+	}
+	bad := &fakeTranslator{err: errors.New("refused")}
+	good := &fakeTranslator{title: "見出し", summary: "フォールバックの説明"}
+	if line := translateChaos(s, &TranslatorPair{Primary: bad, Fallback: good}); !strings.Contains(line, "translated") {
+		t.Errorf("report = %q; want translated via fallback", line)
+	}
+	v, err = s.LatestChaos()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.DescriptionJa != "フォールバックの説明" {
+		t.Errorf("fallback translation not saved: %+v", v)
+	}
+
+	// 両方失敗したときは見切りカウンタが進む
+	if _, err := s.SaveChaos(sampleChaos("2027-01-01T12:00:11Z")); err != nil {
+		t.Fatalf("SaveChaos: %v", err)
+	}
+	bothBad := &TranslatorPair{Primary: bad, Fallback: bad}
+	for i := 0; i < maxTranslateAttempts; i++ {
+		if line := translateChaos(s, bothBad); line != "" {
+			t.Errorf("report = %q; want empty", line)
+		}
+	}
+	if p, _ := s.UntranslatedChaos(); p != nil {
+		t.Errorf("pending remains after cap: %+v", p)
+	}
+	if _, err := s.SaveChaos(sampleChaos("2027-01-02T12:00:11Z")); err != nil {
+		t.Fatalf("SaveChaos: %v", err)
+	}
+	// 新しい値の保存で見切りカウンタがリセットされ、再び翻訳対象になる
+	if p, _ := s.UntranslatedChaos(); p == nil {
+		t.Errorf("attempts still capped after new chaos")
+	}
+}
+
 func TestServerRefreshGetIsNotRouted(t *testing.T) {
 	// /api/refresh は POST 専用。GET は静的扱いで 404 になる(誤って fm を
 	// 起動させないための保護を、ルーティング側で確かめる)

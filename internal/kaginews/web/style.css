@@ -150,6 +150,33 @@ main {
   text-align: center;
   padding: 6px 12px;
 }
+
+/* 世界の緊張指数。ヘッダー右上に数字だけのピルを出し、
+   タップで説明文と要因記事を開く。色はスコアの段階で変える */
+.chaos-btn {
+  padding: 4px 10px;
+  border: 1px solid #d2d2d7;
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.chaos-btn.low { border-color: #15803d; color: #15803d; }
+.chaos-btn.mid { border-color: #b45309; color: #b45309; }
+.chaos-btn.high { border-color: #b91c1c; color: #b91c1c; }
+
+#chaos-panel {
+  background: var(--bg);
+  padding: 0 16px 10px;
+}
+#chaos-panel .chaos-desc { margin: 0 0 8px; font-size: 14px; }
+#chaos-panel a {
+  display: block;
+  font-size: 14px;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
 #list li.offline-note {
   border: 1px solid #d2d2d7;
   border-radius: 16px;

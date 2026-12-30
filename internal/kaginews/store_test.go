@@ -37,6 +37,110 @@ func TestStoreEmptyState(t *testing.T) {
 	if err != nil || clusters != nil || id != 0 {
 		t.Errorf("LatestClusters on empty store = %v, %d, %v; want nil, 0, nil", clusters, id, err)
 	}
+	if v, err := s.LatestChaos(); err != nil || v != nil {
+		t.Errorf("LatestChaos on empty store = %v, %v; want nil, nil", v, err)
+	}
+}
+
+func sampleChaos(lastUpdated string) *ChaosIndex {
+	return &ChaosIndex{
+		Score:       62,
+		Description: "The main driver is the U.S. strike.",
+		LastUpdated: lastUpdated,
+		Drivers: []ChaosDriver{
+			{Title: "Driver one", URL: "/world/x"},
+			{Title: "Driver two", URL: "https://absolute.example/y"},
+		},
+	}
+}
+
+func TestStoreSaveAndReadBackChaos(t *testing.T) {
+	s := openTestStore(t)
+	saved, err := s.SaveChaos(sampleChaos("2026-12-30T12:00:11Z"))
+	if err != nil || !saved {
+		t.Fatalf("SaveChaos = %v, %v; want true", saved, err)
+	}
+	// 同じ last_updated は no-op（翻訳済みでも上書きしない）
+	if err := s.MarkChaosTranslated("日本語の説明"); err != nil {
+		t.Fatalf("MarkChaosTranslated: %v", err)
+	}
+	if saved, err := s.SaveChaos(sampleChaos("2026-12-30T12:00:11Z")); err != nil || saved {
+		t.Fatalf("SaveChaos (same) = %v, %v; want false", saved, err)
+	}
+	v, err := s.LatestChaos()
+	if err != nil {
+		t.Fatalf("LatestChaos: %v", err)
+	}
+	if v.Score != 62 || v.DescriptionJa != "日本語の説明" || !v.Translated {
+		t.Errorf("unexpected view: %+v", v)
+	}
+	// ドライバーの相対パスは絶対 URL に補完される
+	if v.Drivers[0].URL != "https://news.kagi.com/world/x" {
+		t.Errorf("relative driver URL = %q", v.Drivers[0].URL)
+	}
+	if v.Drivers[1].URL != "https://absolute.example/y" {
+		t.Errorf("absolute driver URL = %q", v.Drivers[1].URL)
+	}
+}
+
+func TestStoreNewChaosResetsTranslation(t *testing.T) {
+	s := openTestStore(t)
+	if _, err := s.SaveChaos(sampleChaos("2026-12-30T12:00:11Z")); err != nil {
+		t.Fatalf("SaveChaos: %v", err)
+	}
+	if err := s.MarkChaosTranslated("旧日の説明"); err != nil {
+		t.Fatalf("MarkChaosTranslated: %v", err)
+	}
+	saved, err := s.SaveChaos(sampleChaos("2026-12-31T12:00:11Z"))
+	if err != nil || !saved {
+		t.Fatalf("SaveChaos (new day) = %v, %v; want true", saved, err)
+	}
+	v, err := s.LatestChaos()
+	if err != nil {
+		t.Fatalf("LatestChaos: %v", err)
+	}
+	if v.Translated || v.DescriptionJa != "" {
+		t.Errorf("translation not reset: %+v", v)
+	}
+}
+
+func TestStoreChaosTranslationLifecycle(t *testing.T) {
+	s := openTestStore(t)
+	if _, err := s.SaveChaos(sampleChaos("2026-12-30T12:00:11Z")); err != nil {
+		t.Fatalf("SaveChaos: %v", err)
+	}
+	p, err := s.UntranslatedChaos()
+	if err != nil || p == nil {
+		t.Fatalf("UntranslatedChaos = %v, %v; want pending", p, err)
+	}
+	if p.Description != "The main driver is the U.S. strike." {
+		t.Errorf("pending description = %q", p.Description)
+	}
+	if err := s.MarkChaosTranslated("日本語の説明"); err != nil {
+		t.Fatalf("MarkChaosTranslated: %v", err)
+	}
+	if p, err := s.UntranslatedChaos(); err != nil || p != nil {
+		t.Fatalf("UntranslatedChaos after save = %v, %v; want nil", p, err)
+	}
+	// 見切りカウンタが上限に達すると未翻訳でも拾わない
+	if _, err := s.SaveChaos(sampleChaos("2026-12-31T12:00:11Z")); err != nil {
+		t.Fatalf("SaveChaos: %v", err)
+	}
+	for i := 0; i < maxTranslateAttempts; i++ {
+		if err := s.MarkChaosFailed(); err != nil {
+			t.Fatalf("MarkChaosFailed: %v", err)
+		}
+	}
+	if p, err := s.UntranslatedChaos(); err != nil || p != nil {
+		t.Fatalf("UntranslatedChaos after cap = %v, %v; want nil", p, err)
+	}
+	// バックフィルはカウンタをリセットする
+	if err := s.ClearAttempts(); err != nil {
+		t.Fatalf("ClearAttempts: %v", err)
+	}
+	if p, err := s.UntranslatedChaos(); err != nil || p == nil {
+		t.Fatalf("UntranslatedChaos after backfill reset = %v, %v; want pending", p, err)
+	}
 }
 
 func TestStoreInsertAndReadBack(t *testing.T) {

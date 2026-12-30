@@ -45,6 +45,11 @@ async function precacheData() {
       if (res.ok) await caches.open(CACHE).then((c) => c.put(`api/batch/${encodeURIComponent(cat.file)}`, res));
     } catch {}
   }));
+  // 世界の緊張指数もオフライン用に取り込む
+  try {
+    const res = await fetch('api/chaos', { signal: AbortSignal.timeout(4000) });
+    if (res.ok) await caches.open(CACHE).then((c) => c.put('api/chaos', res.clone()));
+  } catch {}
 }
 
 // キャッシュから応答したことをページに伝えるためのヘッダを足す。

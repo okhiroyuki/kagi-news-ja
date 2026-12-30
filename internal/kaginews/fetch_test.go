@@ -86,3 +86,59 @@ func TestFetchBatchEmptyBatch(t *testing.T) {
 		})
 	}
 }
+
+const chaosBody = `{
+  "chaosIndex": 62,
+  "chaosDescription": "The main driver is the U.S. strike on Cuban military facilities.",
+  "chaosLastUpdated": "2026-12-30T12:00:11.757Z",
+  "drivers": [
+    {"title": "U.S. defends Havana strikes", "url": "/world/2026123011/us-defends-havana-strikes"},
+    {"title": "Driver two", "url": "https://already.absolute.example/x"}
+  ]
+}`
+
+func TestFetchChaosOK(t *testing.T) {
+	serveBatch(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/batches/latest/chaos" {
+			t.Errorf("unexpected request path: %s", r.URL.Path)
+		}
+		w.Write([]byte(chaosBody))
+	})
+	c, err := FetchChaos()
+	if err != nil {
+		t.Fatalf("FetchChaos: %v", err)
+	}
+	if c.Score != 62 || c.Description == "" || c.LastUpdated != "2026-12-30T12:00:11.757Z" {
+		t.Errorf("unexpected chaos: %+v", c)
+	}
+	if len(c.Drivers) != 2 || c.Drivers[0].Title != "U.S. defends Havana strikes" {
+		t.Errorf("unexpected drivers: %+v", c.Drivers)
+	}
+}
+
+func TestFetchChaosNonOKStatus(t *testing.T) {
+	serveBatch(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusBadGateway)
+	})
+	_, err := FetchChaos()
+	if err == nil || !strings.Contains(err.Error(), "status 502") {
+		t.Errorf("want status 502 error, got %v", err)
+	}
+}
+
+func TestFetchChaosBadJSONAndEmpty(t *testing.T) {
+	for name, body := range map[string]string{
+		"not json":   "not json",
+		"no payload": `{"category":"x"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			serveBatch(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Write([]byte(body))
+			})
+			_, err := FetchChaos()
+			if err == nil {
+				t.Errorf("want error for body %q", body)
+			}
+		})
+	}
+}

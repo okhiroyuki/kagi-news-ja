@@ -57,6 +57,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleRefresh(w, r)
 	case r.URL.Path == "/api/status":
 		s.handleStatus(w, r)
+	case r.URL.Path == "/api/chaos":
+		s.handleChaos(w, r)
 	default:
 		handleStatic(w, r)
 	}
@@ -212,6 +214,17 @@ func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"state": state, "last_result": s.lastResult})
 }
 
+// handleChaos serves the stored World Tension Index. Nothing stored is a
+// JSON null so the UI can simply hide the indicator.
+func (s *server) handleChaos(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.LatestChaos()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, v)
+}
+
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -283,6 +296,22 @@ func RunRefresh(cfg *Config, store *Store) string {
 	caught, caughtFails, caughtViaFb := translateCatchUp(store, trans, exclude, catchUpLimit)
 	if caught > 0 || caughtFails > 0 {
 		report = append(report, fmt.Sprintf("leftovers: %s", translateReportLine(caught, caughtViaFb, caughtFails)))
+	}
+	// 緊張指数はバッチと同じ日次サイクルで届く。取得して保存し、
+	// 説明文の未翻訳があれば翻訳する
+	chaos, err := FetchChaos()
+	if err != nil {
+		report = append(report, fmt.Sprintf("chaos: fetch error: %v", err))
+	} else {
+		saved, err := store.SaveChaos(chaos)
+		if err != nil {
+			report = append(report, fmt.Sprintf("chaos: store error: %v", err))
+		} else if saved {
+			report = append(report, fmt.Sprintf("chaos: new index (score=%d)", chaos.Score))
+		}
+		if line := translateChaos(store, trans); line != "" {
+			report = append(report, line)
+		}
 	}
 	out := fmt.Sprintf("refresh done in %s: %s", time.Since(start).Round(time.Second), join(report, "; "))
 	log.Print(out)
@@ -448,12 +477,16 @@ func RunTranslateOnly(cfg *Config, store *Store, pair *TranslatorPair) string {
 	if err != nil {
 		return fmt.Sprintf("list untranslated: %v", err)
 	}
-	if len(pending) == 0 {
+	chaosLine := translateChaos(store, pair)
+	if len(pending) == 0 && chaosLine == "" {
 		return ""
 	}
 	start := time.Now()
 	translated, failures, fallbackUsed := translateCatchUp(store, pair, exclude, catchUpLimit)
 	out := fmt.Sprintf("translate sweep done in %s: %s", time.Since(start).Round(time.Second), translateReportLine(translated, fallbackUsed, failures))
+	if chaosLine != "" {
+		out += "; " + chaosLine
+	}
 	log.Print(out)
 	return out
 }
@@ -524,7 +557,57 @@ func RunBackfill(cfg *Config, store *Store) string {
 		// バックフィルは手動の 1 回きり実行なので打ち切りなしで全件回す
 	}
 	translated, failures := run.run(pending)
-	return fmt.Sprintf("backfill done in %s: %s", time.Since(start).Round(time.Second), translateReportLine(translated, run.fallbackUsed, failures))
+	out := fmt.Sprintf("backfill done in %s: %s", time.Since(start).Round(time.Second), translateReportLine(translated, run.fallbackUsed, failures))
+	if chaosLine := translateChaos(store, pair); chaosLine != "" {
+		out += "; " + chaosLine
+	}
+	return out
+}
+
+// chaosTranslateTitle は緊張指数の説明を翻訳するときのダミー見出し。翻訳器の
+// 入力は「見出し+要約」の組のため、説明文を SUMMARY 側に通す。この見出しは
+// 使わないので日本語の固定語とする（FM の出力検証が日本語を要求するため）
+const chaosTranslateTitle = "世界の緊張指数"
+
+// translateChaos runs the tension-index description through the same chain
+// (primary → fallback) as the clusters. 1 日 1 件なので失敗はリトライせず次の
+// 実行に委ねる。見切りはクラスタと同じ maxTranslateAttempts で行い、
+// -backfill でリセットする。何もすることがなければ空文字を返す
+func translateChaos(store *Store, pair *TranslatorPair) string {
+	pending, err := store.UntranslatedChaos()
+	if err != nil {
+		log.Printf("list untranslated chaos: %v", err)
+		return ""
+	}
+	if pending == nil {
+		return ""
+	}
+	_, ja, err := pair.Primary.Translate(context.Background(), chaosTranslateTitle, pending.Description)
+	if err != nil {
+		log.Printf("translate chaos (primary): %v", err)
+		if pair.Fallback != nil {
+			_, ja, err = pair.Fallback.Translate(context.Background(), chaosTranslateTitle, pending.Description)
+			// モデルをメモリから即時解放する（translateRun と同じ規律）
+			if u, ok := pair.Fallback.(Unloader); ok {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if uerr := u.Unload(ctx); uerr != nil {
+					log.Printf("chaos fallback unload: %v", uerr)
+				}
+				cancel()
+			}
+		}
+	}
+	if err != nil {
+		log.Printf("translate chaos: %v", err)
+		if ferr := store.MarkChaosFailed(); ferr != nil {
+			log.Printf("mark chaos failed: %v", ferr)
+		}
+		return ""
+	}
+	if serr := store.MarkChaosTranslated(ja); serr != nil {
+		return fmt.Sprintf("chaos: save translation: %v", serr)
+	}
+	return "chaos: translated tension index description"
 }
 
 // translatePending translates untranslated clusters of a batch in display

@@ -10,6 +10,72 @@ const $list = document.getElementById('list');
 const $detail = document.getElementById('detail');
 const $detailBody = document.getElementById('detail-body');
 const $offline = document.getElementById('offline-banner');
+const $chaosBtn = document.getElementById('chaos-btn');
+const $chaosPanel = document.getElementById('chaos-panel');
+
+// 世界の緊張指数（World Tension Index）。0〜100 の日次スコアと、
+// 日本語に翻訳された説明文。サーバーが未取得のときは null のまま非表示
+let chaos = null;
+
+function chaosLevel(score) {
+  if (score >= 60) return 'high';
+  if (score >= 30) return 'mid';
+  return 'low';
+}
+
+function renderChaosButton() {
+  $chaosBtn.hidden = !chaos;
+  if (!chaos) return;
+  $chaosBtn.classList.remove('low', 'mid', 'high');
+  $chaosBtn.classList.add(chaosLevel(chaos.score));
+  $chaosBtn.textContent = `緊張指数 ${chaos.score}`;
+}
+
+// 開閉状態を保ったまま説明文を再描画する（sw-fresh での裏更新用）
+function renderChaosPanel() {
+  if ($chaosPanel.hidden || !chaos) return;
+  $chaosPanel.replaceChildren();
+  const desc = document.createElement('p');
+  desc.className = 'chaos-desc';
+  if (chaos.translated) {
+    desc.textContent = chaos.description_ja;
+  } else {
+    desc.textContent = chaos.description;
+    const tag = document.createElement('span');
+    tag.className = 'untranslated';
+    tag.textContent = '未翻訳';
+    desc.appendChild(tag);
+  }
+  $chaosPanel.appendChild(desc);
+  for (const d of chaos.drivers || []) {
+    const a = document.createElement('a');
+    a.href = d.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = d.title;
+    $chaosPanel.appendChild(a);
+  }
+}
+
+$chaosBtn.addEventListener('click', () => {
+  const open = $chaosPanel.hidden;
+  $chaosPanel.hidden = !open;
+  $chaosBtn.setAttribute('aria-expanded', String(open));
+  $chaosBtn.setAttribute('aria-label', open ? '世界の緊張指数の説明を閉じる' : '世界の緊張指数の説明を開く');
+  renderChaosPanel();
+});
+
+async function loadChaos() {
+  let data;
+  try {
+    data = await fetchJSON(apiUrl('chaos'));
+  } catch {
+    return; // 取れない（オフライン等）ときは今の表示を保つ
+  }
+  chaos = data && data.last_updated ? data : null;
+  renderChaosButton();
+  renderChaosPanel();
+}
 
 // Service Worker からの裏更新結果。キャッシュ即返し（SWR）なので
 // オフラインかどうかはヘッダではなくメッセージで判断する
@@ -49,6 +115,11 @@ function onSwMessage(e) {
   const d = e.data || {};
   if (d.type !== 'sw-fresh' && d.type !== 'sw-stale') return;
   const path = d.url ? new URL(d.url).pathname : '';
+  // 緊張指数は他の表示とは独立。裏更新が取れたときだけ差し替える
+  if (path === '/api/chaos') {
+    if (d.type === 'sw-fresh') loadChaos();
+    return;
+  }
   const currentPath = current ? `/api/batch/${encodeURIComponent(current.file)}` : '';
   const relevant = path === '/api/categories' || path === currentPath;
   const wasOffline = offline;
@@ -616,6 +687,7 @@ async function init() {
   renderTabs();
   const first = categories[0];
   if (first) await showCategory(first);
+  loadChaos();
   // 常に1つ手前に履歴エントリを残す。一覧表示中に戻るジェスチャーをしても
   // アプリが閉じず、同じ一覧に戻るだけになる
   history.replaceState({ view: 'list' }, '');
@@ -638,6 +710,8 @@ async function prewarmBatches() {
       await fetchJSON(apiUrl(`batch/${encodeURIComponent(cat.file)}`));
     } catch {}
   }
+  // 緊張指数もオフライン読めるようにキャッシュへ取り込む
+  try { await fetchJSON(apiUrl('chaos')); } catch {}
 }
 
 init();

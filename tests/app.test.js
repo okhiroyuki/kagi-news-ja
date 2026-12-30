@@ -6,7 +6,12 @@ import { describe, it, expect, vi } from 'vitest';
 // 差し替えた上でモジュールを読み込み直し、DOM で黒盒的に検証する
 
 const FIXTURE = `
+<header>
+  <h1>kagi-news-ja</h1>
+  <button id="chaos-btn" type="button" hidden aria-expanded="false"></button>
+</header>
 <main>
+  <div id="chaos-panel" hidden></div>
   <nav id="tabs"></nav>
   <ul id="list"></ul>
   <section id="detail" hidden>
@@ -63,11 +68,23 @@ const JAPAN_CLUSTERS = [
   },
 ];
 
+const CHAOS = {
+  score: 62,
+  description: 'The main driver is the U.S. strike on Cuban facilities.',
+  description_ja: '主な要因はキューバ軍事施設への米軍攻撃。',
+  translated: true,
+  last_updated: '2026-12-30T12:00:11.757Z',
+  drivers: [
+    { title: 'U.S. defends Havana strikes', url: 'https://news.kagi.com/world/x' },
+  ],
+};
+
 // bootApp: DOM とスタブを用意して app.js を読み込み、init の完了を待つ。
 // 戻り値の calls には fetch の (url, opts) が記録される。
 // keepStorage は localStorage を消さずに起動し直すためのオプションで、
 // 既読データを引き継いだ状態でのバッチ更新・再起動の再現に使う
-async function bootApp({ batchTs = FRESH_TS, keepStorage = false } = {}) {
+async function bootApp({ batchTs = FRESH_TS, keepStorage = false, chaos: chaosData = CHAOS } = {}) {
+  chaos = chaosData;
   document.body.innerHTML = FIXTURE;
   if (!keepStorage) localStorage.clear();
   window.scrollTo = vi.fn();
@@ -85,6 +102,9 @@ async function bootApp({ batchTs = FRESH_TS, keepStorage = false } = {}) {
     const u = String(url);
     if (u.includes('api/categories')) {
       return { ok: true, json: async () => CATEGORIES(batchTs) };
+    }
+    if (u.includes('api/chaos')) {
+      return { ok: true, json: async () => chaos ?? null };
     }
     const m = u.match(/api\/batch\/(.+)$/);
     if (m) {
@@ -111,6 +131,8 @@ async function bootApp({ batchTs = FRESH_TS, keepStorage = false } = {}) {
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
+
+let chaos = CHAOS;
 
 function swipe(pointerId, fromX, toX) {
   const main = $('main');
@@ -339,6 +361,55 @@ describe('internal/kaginews/web/app.js', () => {
     expect($$('#list li')[0].classList.contains('is-read')).toBe(true);
     expect($$('#list li')[1].classList.contains('is-read')).toBe(true);
     expect(JSON.parse(localStorage.getItem('kagi-read:world.json')).read).toEqual([1, 2]);
+  });
+});
+
+describe('世界の緊張指数（chaos）', () => {
+  it('ヘッダー右上にスコアを出し、タップで日本語の説明と要因記事を開く', async () => {
+    await bootApp();
+    const btn = $('#chaos-btn');
+    await vi.waitFor(() => {
+      expect(btn.hidden).toBe(false);
+    });
+    expect(btn.textContent).toBe('緊張指数 62');
+    expect(btn.className).toContain('high'); // 60 以上は赤
+
+    // 既定は閉じており、タップで開く
+    expect($('#chaos-panel').hidden).toBe(true);
+    btn.click();
+    expect($('#chaos-panel').hidden).toBe(false);
+    expect($('#chaos-panel .chaos-desc').textContent).toBe('主な要因はキューバ軍事施設への米軍攻撃。');
+    const link = $('#chaos-panel a');
+    expect(link.textContent).toBe('U.S. defends Havana strikes');
+    expect(link.getAttribute('href')).toBe('https://news.kagi.com/world/x');
+    expect(btn.getAttribute('aria-expanded')).toBe('true');
+
+    // 再タップで閉じる
+    btn.click();
+    expect($('#chaos-panel').hidden).toBe(true);
+    expect(btn.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('未翻訳のときは英語の説明に未翻訳印を付ける', async () => {
+    await bootApp({
+      chaos: { ...CHAOS, translated: false, description_ja: '' },
+    });
+    const btn = $('#chaos-btn');
+    await vi.waitFor(() => {
+      expect(btn.hidden).toBe(false);
+    });
+    btn.click();
+    expect($('#chaos-panel .chaos-desc').textContent).toContain('The main driver');
+    expect($('#chaos-panel .untranslated')).toBeTruthy();
+  });
+
+  it('サーバーにデータがないときは非表示のまま', async () => {
+    await bootApp({ chaos: null });
+    await vi.waitFor(() => {
+      expect($$('#tabs button').length).toBe(2);
+    });
+    expect($('#chaos-btn').hidden).toBe(true);
+    expect($('#chaos-btn').textContent).toBe('');
   });
 });
 

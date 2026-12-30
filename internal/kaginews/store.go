@@ -54,6 +54,16 @@ CREATE TABLE IF NOT EXISTS clusters (
 CREATE TABLE IF NOT EXISTS latest (
   category TEXT    PRIMARY KEY,
   batch_id INTEGER NOT NULL REFERENCES batches(id)
+);
+CREATE TABLE IF NOT EXISTS chaos (
+  id             INTEGER PRIMARY KEY CHECK (id = 1),
+  score          INTEGER NOT NULL,
+  description    TEXT    NOT NULL,
+  description_ja TEXT,
+  last_updated   TEXT    NOT NULL,
+  drivers        TEXT    NOT NULL,
+  attempts       INTEGER NOT NULL DEFAULT 0,
+  fetched_at     INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -159,9 +169,13 @@ func (s *Store) MarkFailed(id int64) error {
 }
 
 // ClearAttempts resets every failure counter. The one-shot backfill uses it
-// to retry clusters the automatic retry gave up on.
+// to retry clusters the automatic retry gave up on. The tension index uses
+// the same counter, so it is reset too.
 func (s *Store) ClearAttempts() error {
-	_, err := s.db.Exec(`UPDATE clusters SET attempts = 0`)
+	if _, err := s.db.Exec(`UPDATE clusters SET attempts = 0`); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE chaos SET attempts = 0`)
 	return err
 }
 
@@ -293,4 +307,129 @@ JOIN latest l ON l.batch_id = c.batch_id
 WHERE l.category = ? AND (c.title_ja IS NULL OR c.title_ja = '')
 AND c.attempts < ?`, category, maxTranslateAttempts).Scan(&n)
 	return n, err
+}
+
+// ChaosDriverView is one driver story as served to the UI.
+type ChaosDriverView struct {
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
+// ChaosView is the World Tension Index as served to the UI.
+type ChaosView struct {
+	Score         int               `json:"score"`
+	Description   string            `json:"description"`
+	DescriptionJa string            `json:"description_ja"`
+	Translated    bool              `json:"translated"`
+	LastUpdated   string            `json:"last_updated"`
+	Drivers       []ChaosDriverView `json:"drivers"`
+}
+
+// SaveChaos stores the latest tension index. LastUpdated is the freshness
+// marker: an unchanged value is a no-op, a changed value replaces the row and
+// resets the Japanese translation (the description text has changed, so a
+// kept translation would describe the wrong day). Returns whether a new
+// value was stored.
+func (s *Store) SaveChaos(c *ChaosIndex) (bool, error) {
+	drivers, err := json.Marshal(c.Drivers)
+	if err != nil {
+		return false, err
+	}
+	if len(c.Drivers) == 0 { // nil slice marshals to "null"
+		drivers = []byte("[]")
+	}
+	res, err := s.db.Exec(`
+INSERT INTO chaos (id, score, description, last_updated, drivers, fetched_at)
+VALUES (1, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+  score        = excluded.score,
+  description  = excluded.description,
+  last_updated = excluded.last_updated,
+  drivers      = excluded.drivers,
+  fetched_at   = excluded.fetched_at,
+  description_ja = NULL,
+  attempts     = 0
+WHERE excluded.last_updated <> chaos.last_updated`,
+		c.Score, c.Description, c.LastUpdated, string(drivers), time.Now().Unix())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+// absolutizeKagiURL turns the relative driver paths of the chaos payload into
+// absolute links to the original Kagi News pages.
+func absolutizeKagiURL(u string) string {
+	if u == "" || strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+		return u
+	}
+	return "https://news.kagi.com" + u
+}
+
+// LatestChaos returns the stored tension index, or nil when nothing is
+// stored yet.
+func (s *Store) LatestChaos() (*ChaosView, error) {
+	row := s.db.QueryRow(`
+SELECT score, description, description_ja, last_updated, drivers
+FROM chaos WHERE id = 1`)
+	var v ChaosView
+	var descJa sql.NullString
+	var drivers string
+	if err := row.Scan(&v.Score, &v.Description, &descJa, &v.LastUpdated, &drivers); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	v.DescriptionJa = descJa.String
+	// 空文字の翻訳は失敗として扱う（クラスタと同じ規律）
+	v.Translated = descJa.Valid && strings.TrimSpace(descJa.String) != ""
+	var ds []ChaosDriver
+	if json.Unmarshal([]byte(drivers), &ds) == nil {
+		for _, d := range ds {
+			v.Drivers = append(v.Drivers, ChaosDriverView{Title: d.Title, URL: absolutizeKagiURL(d.URL)})
+		}
+	}
+	return &v, nil
+}
+
+// PendingChaos is the stored tension index description waiting for a Japanese
+// translation.
+type PendingChaos struct {
+	ID          int64
+	Description string
+}
+
+// UntranslatedChaos returns the pending tension index description, or nil
+// when it is translated or the retry budget (same counter as the clusters)
+// is spent.
+func (s *Store) UntranslatedChaos() (*PendingChaos, error) {
+	row := s.db.QueryRow(`
+SELECT id, description FROM chaos WHERE id = 1
+AND (description_ja IS NULL OR description_ja = '') AND attempts < ?`,
+		maxTranslateAttempts)
+	var p PendingChaos
+	if err := row.Scan(&p.ID, &p.Description); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &p, nil
+}
+
+// MarkChaosTranslated saves the Japanese description.
+func (s *Store) MarkChaosTranslated(descJa string) error {
+	_, err := s.db.Exec(`UPDATE chaos SET description_ja = ? WHERE id = 1`, descJa)
+	return err
+}
+
+// MarkChaosFailed counts one failed translation attempt.
+func (s *Store) MarkChaosFailed() error {
+	_, err := s.db.Exec(`UPDATE chaos SET attempts = attempts + 1 WHERE id = 1`)
+	return err
 }
