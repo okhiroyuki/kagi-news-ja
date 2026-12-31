@@ -359,3 +359,61 @@ func TestStoreUntranslatedAllSpansBatches(t *testing.T) {
 		t.Errorf("unexpected cluster: %+v", filtered[0])
 	}
 }
+
+func TestReadStateMerge(t *testing.T) {
+	s := openTestStore(t)
+
+	// 未保存カテゴリは空状態
+	st, err := s.GetReadState("world.json")
+	if err != nil {
+		t.Fatalf("GetReadState: %v", err)
+	}
+	if st.BatchTs != 0 || len(st.Read) != 0 {
+		t.Errorf("empty state = %+v, want batch 0 / no reads", st)
+	}
+
+	// 新規保存
+	st, err = s.MergeReadState("world.json", 1700000000, []int{1, 2})
+	if err != nil {
+		t.Fatalf("MergeReadState: %v", err)
+	}
+	if st.BatchTs != 1700000000 || len(st.Read) != 2 {
+		t.Errorf("first merge = %+v, want 2 reads", st)
+	}
+
+	// 同一バッチは和集合。片端末の既読がもう片端末で消えないこと
+	st, err = s.MergeReadState("world.json", 1700000000, []int{2, 3})
+	if err != nil {
+		t.Fatalf("MergeReadState(same batch): %v", err)
+	}
+	if st.BatchTs != 1700000000 || len(st.Read) != 3 {
+		t.Errorf("same batch merge = %+v, want union of 3", st)
+	}
+
+	// 古いバッチの送信は無視される
+	st, err = s.MergeReadState("world.json", 1600000000, []int{9})
+	if err != nil {
+		t.Fatalf("MergeReadState(older batch): %v", err)
+	}
+	if st.BatchTs != 1700000000 || len(st.Read) != 3 {
+		t.Errorf("older batch merge = %+v, want unchanged", st)
+	}
+
+	// 新しいバッチは置き換わる(旧バッチの番号は無意味になる)
+	st, err = s.MergeReadState("world.json", 1800000000, []int{1})
+	if err != nil {
+		t.Fatalf("MergeReadState(newer batch): %v", err)
+	}
+	if st.BatchTs != 1800000000 || len(st.Read) != 1 || st.Read[0] != 1 {
+		t.Errorf("newer batch merge = %+v, want replaced", st)
+	}
+
+	// 再取得で同じ結果が返ること
+	st, err = s.GetReadState("world.json")
+	if err != nil {
+		t.Fatalf("GetReadState: %v", err)
+	}
+	if st.BatchTs != 1800000000 || len(st.Read) != 1 {
+		t.Errorf("read back = %+v", st)
+	}
+}

@@ -3,6 +3,8 @@ package kaginews
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -64,6 +66,11 @@ CREATE TABLE IF NOT EXISTS chaos (
   drivers        TEXT    NOT NULL,
   attempts       INTEGER NOT NULL DEFAULT 0,
   fetched_at     INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS read_state (
+  category TEXT    PRIMARY KEY,
+  batch_ts INTEGER NOT NULL,
+  numbers  TEXT    NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -432,4 +439,114 @@ func (s *Store) MarkChaosTranslated(descJa string) error {
 func (s *Store) MarkChaosFailed() error {
 	_, err := s.db.Exec(`UPDATE chaos SET attempts = attempts + 1 WHERE id = 1`)
 	return err
+}
+
+// ReadState is the shared read-mark state of one category. Read holds the
+// cluster numbers of the batch identified by BatchTs. Cluster numbers only
+// make sense within one batch, so they are always stored with BatchTs.
+type ReadState struct {
+	BatchTs int64 `json:"batch_ts"`
+	Read    []int `json:"read"`
+}
+
+// parseReadNumbers decodes the JSON array stored in read_state.numbers.
+func parseReadNumbers(raw string) ([]int, error) {
+	if raw == "" {
+		return []int{}, nil
+	}
+	var nums []int
+	if err := json.Unmarshal([]byte(raw), &nums); err != nil {
+		return nil, fmt.Errorf("parse read numbers: %w", err)
+	}
+	if nums == nil {
+		nums = []int{}
+	}
+	return nums, nil
+}
+
+// GetReadState returns the stored read state of a category. A category with
+// no stored state yet yields {BatchTs: 0, Read: []}.
+func (s *Store) GetReadState(category string) (*ReadState, error) {
+	var batchTs int64
+	var raw string
+	err := s.db.QueryRow(`SELECT batch_ts, numbers FROM read_state WHERE category = ?`, category).
+		Scan(&batchTs, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &ReadState{BatchTs: 0, Read: []int{}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	nums, err := parseReadNumbers(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &ReadState{BatchTs: batchTs, Read: nums}, nil
+}
+
+// MergeReadState merges client-side read marks into the stored state and
+// returns the merged result. Same batch: union, so one device never erases
+// another device's marks. A newer batch replaces the stored one, because the
+// old batch's cluster numbers are meaningless afterwards. An older batch is
+// ignored and the stored state is returned unchanged.
+func (s *Store) MergeReadState(category string, batchTs int64, numbers []int) (*ReadState, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var curTs int64
+	var curRaw string
+	err = tx.QueryRow(`SELECT batch_ts, numbers FROM read_state WHERE category = ?`, category).
+		Scan(&curTs, &curRaw)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// no stored state: the incoming state is the whole truth
+	case err != nil:
+		return nil, err
+	case batchTs < curTs:
+		// stale client: keep the stored state as is
+		nums, err := parseReadNumbers(curRaw)
+		if err != nil {
+			return nil, err
+		}
+		return &ReadState{BatchTs: curTs, Read: nums}, nil
+	case batchTs == curTs:
+		// same batch: union both sets
+		curNums, err := parseReadNumbers(curRaw)
+		if err != nil {
+			return nil, err
+		}
+		seen := make(map[int]bool, len(curNums)+len(numbers))
+		for _, n := range curNums {
+			seen[n] = true
+		}
+		for _, n := range numbers {
+			if !seen[n] {
+				curNums = append(curNums, n)
+				seen[n] = true
+			}
+		}
+		numbers = curNums
+	default:
+		// newer batch: old numbers are meaningless, incoming wins
+	}
+	if numbers == nil {
+		numbers = []int{}
+	}
+	raw, err := json.Marshal(numbers)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`
+INSERT INTO read_state (category, batch_ts, numbers) VALUES (?, ?, ?)
+ON CONFLICT(category) DO UPDATE SET batch_ts = excluded.batch_ts, numbers = excluded.numbers`,
+		category, batchTs, string(raw)); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &ReadState{BatchTs: batchTs, Read: numbers}, nil
 }

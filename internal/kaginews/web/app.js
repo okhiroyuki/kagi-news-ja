@@ -196,6 +196,7 @@ async function refreshCurrentView() {
   currentClusters = clusters;
   loadReadSet();
   updateOfflineBanner(current.batch_ts);
+  syncReadFromServer();
   if ($detail.hidden) {
     renderList();
   } else {
@@ -249,12 +250,75 @@ function markRead(clusterNumber) {
   if (readSet.has(clusterNumber)) return;
   readSet.add(clusterNumber);
   saveReadSet();
+  pushReadSoon();
 }
 
 function toggleRead(clusterNumber) {
   if (readSet.has(clusterNumber)) readSet.delete(clusterNumber);
   else readSet.add(clusterNumber);
   saveReadSet();
+  pushReadSoon();
+}
+
+// サーバー既読同期。localStorage を即時の正としつつ、サーバーにミラーする。
+// 取得時は和集合でマージする（端末Aで既読にしたものを端末Bが消さないため）。
+// 送信はデバウンスし、失敗したら dirty フラグを localStorage に残して
+// 次回このカテゴリを開いたときに再送する。オフラインでも localStorage が
+// 動く限り既読管理そのものは壊れない
+const READ_DIRTY_PREFIX = 'kagi-read-dirty:';
+
+function syncReadFromServer() {
+  if (!current) return;
+  const file = current.file;
+  fetch(apiUrl(`read?category=${encodeURIComponent(file)}`))
+    .then((r) => (r.ok ? r.json() : Promise.reject()))
+    .then((remote) => {
+      // 取得中にカテゴリやバッチが切り替わったら捨てる
+      if (!current || current.file !== file || remote.batch_ts !== current.batch_ts) return;
+      let merged = false;
+      for (const n of remote.read || []) {
+        if (!readSet.has(n)) {
+          readSet.add(n);
+          merged = true;
+        }
+      }
+      if (merged) {
+        saveReadSet();
+        if ($detail.hidden) renderList();
+        else renderDetail(Math.min(currentIndex, currentClusters.length - 1), true);
+      }
+    })
+    .catch(() => {});
+  // 前回送信に失敗していた今回は今の状態で再送する
+  try {
+    if (localStorage.getItem(READ_DIRTY_PREFIX + file) === '1') pushReadNow();
+  } catch {}
+  pushReadSoon();
+}
+
+let pushReadTimer = 0;
+
+function pushReadSoon() {
+  clearTimeout(pushReadTimer);
+  pushReadTimer = setTimeout(pushReadNow, 500);
+}
+
+function pushReadNow() {
+  if (!current) return;
+  const file = current.file;
+  const body = JSON.stringify({
+    category: file,
+    batch_ts: current.batch_ts,
+    read: [...readSet],
+  });
+  fetch(apiUrl('read'), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body })
+    .then((r) => {
+      if (!r.ok) throw new Error(String(r.status));
+      try { localStorage.setItem(READ_DIRTY_PREFIX + file, '0'); } catch {}
+    })
+    .catch(() => {
+      try { localStorage.setItem(READ_DIRTY_PREFIX + file, '1'); } catch {}
+    });
 }
 
 function topArticles(c, n) {
@@ -350,6 +414,7 @@ async function showCategory(cat) {
   currentClusters = clusters;
   loadReadSet();
   updateOfflineBanner(cat.batch_ts);
+  syncReadFromServer();
   renderList();
 }
 
@@ -517,6 +582,7 @@ async function switchCategoryDetail(cat, index) {
   currentClusters = clusters;
   loadReadSet();
   updateOfflineBanner(cat.batch_ts);
+  syncReadFromServer();
   renderTabs();
   renderDetail(index);
   history.replaceState({ view: 'detail', index: currentIndex }, '');

@@ -461,3 +461,64 @@ func readAll(t *testing.T, resp *http.Response) string {
 	}
 	return string(b)
 }
+
+func TestServerReadSync(t *testing.T) {
+	ts := newTestServer(t, "")
+
+	// 未保存カテゴリの取得は空状態
+	resp, err := http.Get(ts.URL + "/api/read?category=world.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := readAll(t, resp)
+	resp.Body.Close()
+	if !strings.Contains(body, `"batch_ts":0`) {
+		t.Errorf("empty read state = %q", body)
+	}
+
+	// 未知のカテゴリは 404
+	resp2, err := http.Get(ts.URL + "/api/read?category=unknown.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown category status = %d, want 404", resp2.StatusCode)
+	}
+
+	// PUT で既読を保存し、別の既読集合で PUT すると和集合でマージされる
+	put := func(payload string) string {
+		req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/read", strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		r, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("PUT status = %d, want 200", r.StatusCode)
+		}
+		return readAll(t, r)
+	}
+	got := put(`{"category":"world.json","batch_ts":1700000000,"read":[1,2]}`)
+	if !strings.Contains(got, `"read":[1,2]`) {
+		t.Errorf("first PUT response = %q", got)
+	}
+	got = put(`{"category":"world.json","batch_ts":1700000000,"read":[2,3]}`)
+	if !strings.Contains(got, `"read":[1,2,3]`) {
+		t.Errorf("union PUT response = %q, want [1,2,3]", got)
+	}
+
+	resp3, err := http.Get(ts.URL + "/api/read?category=world.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = readAll(t, resp3)
+	resp3.Body.Close()
+	if !strings.Contains(body, `"read":[1,2,3]`) {
+		t.Errorf("read back = %q, want [1,2,3]", body)
+	}
+}

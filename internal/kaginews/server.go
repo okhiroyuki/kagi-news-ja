@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -59,6 +60,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleStatus(w, r)
 	case r.URL.Path == "/api/chaos":
 		s.handleChaos(w, r)
+	case r.URL.Path == "/api/read" && r.Method == http.MethodGet:
+		s.handleReadGet(w, r)
+	case r.URL.Path == "/api/read" && r.Method == http.MethodPut:
+		s.handleReadPut(w, r)
 	default:
 		handleStatic(w, r)
 	}
@@ -223,6 +228,61 @@ func (s *server) handleChaos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, v)
+}
+
+// categoryFileExists reports whether file is one of the configured category
+// files. read_state is keyed by category file, so unknown files must be
+// rejected to keep the table closed to the config.
+func (s *server) categoryFileExists(file string) bool {
+	for _, c := range s.cfg.Categories {
+		if c.File == file {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *server) handleReadGet(w http.ResponseWriter, r *http.Request) {
+	file := r.URL.Query().Get("category")
+	if !s.categoryFileExists(file) {
+		http.Error(w, "unknown category", http.StatusNotFound)
+		return
+	}
+	st, err := s.store.GetReadState(file)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, st)
+}
+
+// handleReadPut accepts {category, batch_ts, read} and merges it into the
+// stored state. The merged state is returned so the client can adopt it.
+func (s *server) handleReadPut(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Category string `json:"category"`
+		BatchTs  int64  `json:"batch_ts"`
+		Read     []int  `json:"read"`
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !s.categoryFileExists(in.Category) {
+		http.Error(w, "unknown category", http.StatusNotFound)
+		return
+	}
+	st, err := s.store.MergeReadState(in.Category, in.BatchTs, in.Read)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, st)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
