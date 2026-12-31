@@ -438,8 +438,7 @@ function renderList() {
     li.appendChild(title);
     const src = document.createElement('div');
     src.className = 'src';
-    // shasetsu.jp 由来の記事は domain の代わりに新聞社名（publisher）を持つ
-    src.textContent = `${topArticles(c, 1).map((a) => a.publisher || a.domain).join(', ')}・${(c.articles || []).length}記事`;
+    src.textContent = `${topArticles(c, 1).map((a) => a.domain).join(', ')}・${(c.articles || []).length}記事`;
     li.appendChild(src);
     const toggle = document.createElement('button');
     toggle.type = 'button';
@@ -514,7 +513,7 @@ function renderDetail(i, keepScroll) {
     a2.href = a.link;
     a2.target = '_blank';
     a2.rel = 'noopener noreferrer';
-    a2.textContent = a.title ? `${a.publisher || a.domain}: ${a.title}` : a.link;
+    a2.textContent = a.title ? `${a.domain}: ${a.title}` : a.link;
     sources.appendChild(a2);
   }
   $detailBody.appendChild(sources);

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // newTestServer builds a server over an empty temp store and serves it on an
@@ -521,21 +520,5 @@ func TestServerReadSync(t *testing.T) {
 	resp3.Body.Close()
 	if !strings.Contains(body, `"read":[1,2,3]`) {
 		t.Errorf("read back = %q, want [1,2,3]", body)
-	}
-}
-
-func TestNextRun(t *testing.T) {
-	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.Local)
-	// 2 つのうち近いほう。10:00 より後は 18:30
-	got := nextRun(now, []string{"00:30", "18:30"})
-	want := time.Date(2026, 12, 31, 18, 30, 0, 0, time.Local)
-	if !got.Equal(want) {
-		t.Errorf("nextRun = %v, want %v", got, want)
-	}
-	// 18:35 なら次は翌日の 00:30
-	got = nextRun(time.Date(2026, 12, 31, 18, 35, 0, 0, time.Local), []string{"00:30", "18:30"})
-	want = time.Date(2027, 1, 1, 0, 30, 0, 0, time.Local)
-	if !got.Equal(want) {
-		t.Errorf("nextRun = %v, want %v", got, want)
 	}
 }

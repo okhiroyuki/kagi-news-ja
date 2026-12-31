@@ -5,7 +5,6 @@
   "base_path": "",
   "ollama_url": "http://127.0.0.1:11434",
   "ollama_model": "qwen3:4b-instruct",
-  "refresh_times": ["00:30", "18:30"],
   "categories": [
     { "name": "World", "file": "world.json", "translate": true },
     { "name": "Technology", "file": "tech.json", "translate": true },
@@ -14,7 +13,6 @@
     { "name": "AI", "file": "ai.json", "translate": true },
     { "name": "Economy", "file": "economy.json", "translate": true },
     { "name": "Space", "file": "space.json", "translate": true },
-    { "name": "Japan", "file": "japan.json", "translate": false },
-    { "name": "社説", "file": "shasetsu.json", "translate": false, "source": "shasetsu" }
+    { "name": "Japan", "file": "japan.json", "translate": false }
   ]
 }
