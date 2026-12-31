@@ -1,4 +1,4 @@
-const CACHE = 'kagi-news-v6';
+const CACHE = 'kagi-news-v7';
 
 // サーバー（Mac上のlaunchd）が落ちていてもニュースが読めるのが目的。
 // シェルは precache して cache-first、API の GET は network-first で
@@ -128,6 +128,9 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
   if (/\/api\//.test(url.pathname)) {
+    // 既読同期は常に最新が必要。stale-while-revalidateに乗せると古い既読が
+    // 返って端末間同期にリロードが要るため、キャッシュせず素通しする
+    if (/\/api\/read(\?|$)/.test(url.pathname)) return;
     e.respondWith(apiFetch(e));
   } else {
     e.respondWith(shellFetch(e));
