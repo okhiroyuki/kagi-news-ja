@@ -11,7 +11,6 @@ const FIXTURE = `
   <button id="chaos-btn" type="button" hidden aria-expanded="false"></button>
 </header>
 <main>
-  <div id="chaos-panel" hidden></div>
   <nav id="tabs"></nav>
   <ul id="list"></ul>
   <section id="detail" hidden>
@@ -22,6 +21,9 @@ const FIXTURE = `
     <div id="detail-body"></div>
   </section>
   <div id="offline-banner" hidden></div>
+  <div id="chaos-overlay" hidden>
+    <div id="chaos-panel" role="dialog" aria-label="世界の緊張指数の説明"></div>
+  </div>
 </main>`;
 
 const FRESH_TS = Math.floor(Date.now() / 1000);
@@ -365,7 +367,7 @@ describe('internal/kaginews/web/app.js', () => {
 });
 
 describe('世界の緊張指数（chaos）', () => {
-  it('ヘッダー右上にスコアを出し、タップで日本語の説明と要因記事を開く', async () => {
+  it('ヘッダー右上にスコアを出し、タップでダイアログを開く', async () => {
     await bootApp();
     const btn = $('#chaos-btn');
     await vi.waitFor(() => {
@@ -375,19 +377,54 @@ describe('世界の緊張指数（chaos）', () => {
     expect(btn.className).toContain('high'); // 60 以上は赤
 
     // 既定は閉じており、タップで開く
-    expect($('#chaos-panel').hidden).toBe(true);
+    expect($('#chaos-overlay').hidden).toBe(true);
     btn.click();
-    expect($('#chaos-panel').hidden).toBe(false);
+    expect($('#chaos-overlay').hidden).toBe(false);
     expect($('#chaos-panel .chaos-desc').textContent).toBe('主な要因はキューバ軍事施設への米軍攻撃。');
     const link = $('#chaos-panel a');
     expect(link.textContent).toBe('U.S. defends Havana strikes');
     expect(link.getAttribute('href')).toBe('https://news.kagi.com/world/x');
     expect(btn.getAttribute('aria-expanded')).toBe('true');
+    expect($('#chaos-panel').getAttribute('role')).toBe('dialog');
 
     // 再タップで閉じる
     btn.click();
-    expect($('#chaos-panel').hidden).toBe(true);
+    expect($('#chaos-overlay').hidden).toBe(true);
     expect(btn.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('ダイアログ以外の場所（オーバーレイ自体）をタップすると閉じる', async () => {
+    await bootApp();
+    const btn = $('#chaos-btn');
+    await vi.waitFor(() => {
+      expect(btn.hidden).toBe(false);
+    });
+    btn.click();
+    expect($('#chaos-overlay').hidden).toBe(false);
+
+    // ダイアログ内のクリックでは閉じない（target がオーバーレイでない）
+    $('#chaos-panel').click();
+    expect($('#chaos-overlay').hidden).toBe(false);
+    $('#chaos-panel a').click();
+    expect($('#chaos-overlay').hidden).toBe(false);
+
+    // オーバーレイ自体のタップ（ダイアログ外）で閉じる
+    $('#chaos-overlay').click();
+    expect($('#chaos-overlay').hidden).toBe(true);
+    expect(btn.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('Escape キーでも閉じる', async () => {
+    await bootApp();
+    const btn = $('#chaos-btn');
+    await vi.waitFor(() => {
+      expect(btn.hidden).toBe(false);
+    });
+    btn.click();
+    expect($('#chaos-overlay').hidden).toBe(false);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect($('#chaos-overlay').hidden).toBe(true);
   });
 
   it('未翻訳のときは英語の説明に未翻訳印を付ける', async () => {

@@ -11,6 +11,7 @@ const $detail = document.getElementById('detail');
 const $detailBody = document.getElementById('detail-body');
 const $offline = document.getElementById('offline-banner');
 const $chaosBtn = document.getElementById('chaos-btn');
+const $chaosOverlay = document.getElementById('chaos-overlay');
 const $chaosPanel = document.getElementById('chaos-panel');
 
 // 世界の緊張指数（World Tension Index）。0〜100 の日次スコアと、
@@ -33,7 +34,7 @@ function renderChaosButton() {
 
 // 開閉状態を保ったまま説明文を再描画する（sw-fresh での裏更新用）
 function renderChaosPanel() {
-  if ($chaosPanel.hidden || !chaos) return;
+  if ($chaosOverlay.hidden || !chaos) return;
   $chaosPanel.replaceChildren();
   const desc = document.createElement('p');
   desc.className = 'chaos-desc';
@@ -57,12 +58,33 @@ function renderChaosPanel() {
   }
 }
 
-$chaosBtn.addEventListener('click', () => {
-  const open = $chaosPanel.hidden;
-  $chaosPanel.hidden = !open;
-  $chaosBtn.setAttribute('aria-expanded', String(open));
-  $chaosBtn.setAttribute('aria-label', open ? '世界の緊張指数の説明を閉じる' : '世界の緊張指数の説明を開く');
+// ダイアログの開閉。ボタンのタップで開き、ダイアログ以外の場所
+// （オーバーレイ自体）のタップで閉じる。ダイアログ内のクリックは
+// オーバーレイへのバブリングがあっても target が異なるので閉じない
+function openChaos() {
+  $chaosOverlay.hidden = false;
+  $chaosBtn.setAttribute('aria-expanded', 'true');
+  $chaosBtn.setAttribute('aria-label', '世界の緊張指数の説明を閉じる');
   renderChaosPanel();
+}
+
+function closeChaos() {
+  $chaosOverlay.hidden = true;
+  $chaosBtn.setAttribute('aria-expanded', 'false');
+  $chaosBtn.setAttribute('aria-label', '世界の緊張指数の説明を開く');
+}
+
+$chaosBtn.addEventListener('click', () => {
+  if ($chaosOverlay.hidden) openChaos();
+  else closeChaos();
+});
+
+$chaosOverlay.addEventListener('click', (e) => {
+  if (e.target === $chaosOverlay) closeChaos();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$chaosOverlay.hidden) closeChaos();
 });
 
 async function loadChaos() {

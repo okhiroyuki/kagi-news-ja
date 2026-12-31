@@ -143,8 +143,9 @@ main {
   padding: 6px 12px;
 }
 
-/* 世界の緊張指数。ヘッダー右上に数字だけのピルを出し、
-   タップで説明文と要因記事を開く。色はスコアの段階で変える */
+/* 世界の緊張指数。ヘッダー右上の数字だけのピルをタップすると
+   ダイアログを開く。ダイアログ以外の場所（オーバーレイ自体）をタップすると
+   閉じる。色はスコアの段階で変える */
 .chaos-btn {
   padding: 4px 10px;
   border: 1px solid #d2d2d7;
@@ -158,9 +159,23 @@ main {
 .chaos-btn.mid { border-color: #b45309; color: #b45309; }
 .chaos-btn.high { border-color: #b91c1c; color: #b91c1c; }
 
+/* ダイアログのオーバーレイ。header(z-index:2) より上に出す。
+   背景は透過の黒で画面を暗くし、外側タップの受け皿にする */
+#chaos-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  background: rgba(29, 29, 31, 0.45);
+  padding: 76px 16px calc(16px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+}
 #chaos-panel {
-  background: var(--bg);
-  padding: 0 16px 10px;
+  max-width: 480px;
+  margin: 0 auto;
+  background: var(--card);
+  border-radius: 12px;
+  padding: 16px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
 }
 #chaos-panel .chaos-desc { margin: 0 0 8px; font-size: 14px; }
 #chaos-panel a {

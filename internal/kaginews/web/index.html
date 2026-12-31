@@ -15,7 +15,6 @@
     <button id="chaos-btn" type="button" hidden aria-expanded="false" aria-label="世界の緊張指数の説明を開く"></button>
   </header>
   <div id="offline-banner" hidden></div>
-  <div id="chaos-panel" hidden></div>
   <nav id="tabs" aria-label="カテゴリ"></nav>
   <main>
     <ol id="list"></ol>
@@ -31,6 +30,9 @@
       <div id="detail-body"></div>
     </section>
   </main>
+  <div id="chaos-overlay" hidden>
+    <div id="chaos-panel" role="dialog" aria-label="世界の緊張指数の説明"></div>
+  </div>
   <script src="static/app.js"></script>
 </body>
 </html>
