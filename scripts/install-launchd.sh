@@ -3,7 +3,9 @@
 #
 # 常駐サーバー 1 プロセスに取得・翻訳も内蔵しており、launchd への登録は
 # com.kagi-news-ja.server の 1 件だけ。日次の取得・翻訳はサーバー内の
-# スケジューラ（起動直後 1 回 + 毎日 0:30 ローカル時刻）が行う。
+# スケジューラ（起動直後 1 回 + config.json の refresh_times ごと）が行う。
+# 既定の refresh_times は 00:30 のみ。shasetsu.jp を含める場合は 18:30 など
+# を追加する
 #
 # 実行バイナリ・config・DB・ログは ~/Library/Application Support/kagi-news-ja/ に
 # 置く。理由: リポジトリ（~/Documents 下）から直接 launchd で起動すると、macOS の

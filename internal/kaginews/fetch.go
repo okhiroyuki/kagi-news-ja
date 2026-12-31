@@ -18,6 +18,9 @@ type Article struct {
 	Link   string `json:"link"`
 	Domain string `json:"domain"`
 	Date   string `json:"date"`
+	// Publisher は shasetsu.jp の一覧行が持つ新聞社名。Kagi News 由来の
+	// 記事にはないため省略される（UI はあれば domain の代わりに出す）
+	Publisher string `json:"publisher,omitempty"`
 }
 
 // KagiCluster is the subset of a cluster we rely on. The full JSON is stored

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -185,8 +186,10 @@ func (s *server) tryStartSweep() bool {
 
 // StartRefreshScheduler runs the daily refresh inside the resident server,
 // replacing the former dedicated launchd agent. It runs once on startup as
-// catch-up (idempotent, same as the old agent's RunAtLoad), then every day at
-// 0:30 local time, matching the Kagi News update cadence (around noon UTC).
+// catch-up (idempotent, same as the old agent's RunAtLoad), then at every
+// clock time in config's refresh_times (default 00:30 only, matching the
+// Kagi News update cadence around noon UTC; shasetsu.jp adds an evening run
+// because its day pages fill up gradually during the day).
 // KAGI_NEWS_NO_REFRESH が設定されているときは両方ともスキップする。スモーク
 // 確認（scripts/smoke.sh）やCIで、ネットワークなしに起動だけを検証するため。
 func (s *server) StartRefreshScheduler() {
@@ -198,10 +201,7 @@ func (s *server) StartRefreshScheduler() {
 		s.tryStartRefresh()
 		for {
 			now := time.Now()
-			next := time.Date(now.Year(), now.Month(), now.Day(), 0, 30, 0, 0, now.Location())
-			if !next.After(now) {
-				next = next.Add(24 * time.Hour)
-			}
+			next := nextRun(now, s.cfg.RefreshTimes)
 			time.Sleep(time.Until(next))
 			// A tick missed while the Mac was asleep fires late on wake; a
 			// manual refresh in progress is skipped and retried next day, or
@@ -209,6 +209,25 @@ func (s *server) StartRefreshScheduler() {
 			s.tryStartRefresh()
 		}
 	}()
+}
+
+// nextRun returns the soonest occurrence of any configured HH:MM time after
+// now, in local time.
+func nextRun(now time.Time, times []string) time.Time {
+	var best time.Time
+	for _, t := range times {
+		h, m, _ := strings.Cut(t, ":")
+		hour, _ := strconv.Atoi(h)
+		minute, _ := strconv.Atoi(m)
+		cand := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, now.Location())
+		if !cand.After(now) {
+			cand = cand.AddDate(0, 0, 1)
+		}
+		if best.IsZero() || cand.Before(best) {
+			best = cand
+		}
+	}
+	return best
 }
 
 func (s *server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +333,7 @@ func RunRefresh(cfg *Config, store *Store) string {
 	start := time.Now()
 	var report []string
 	for _, cat := range cfg.Categories {
-		batch, raws, err := FetchBatch(cat.File)
+		batch, raws, err := fetchCategory(cat)
 		if err != nil {
 			report = append(report, fmt.Sprintf("%s: fetch error: %v", cat.Name, err))
 			continue
@@ -376,6 +395,20 @@ func RunRefresh(cfg *Config, store *Store) string {
 	out := fmt.Sprintf("refresh done in %s: %s", time.Since(start).Round(time.Second), join(report, "; "))
 	log.Print(out)
 	return out
+}
+
+// fetchCategory downloads one category's batch from its configured source.
+// Kagi News categories read the public JSON; categories with a "source" fetch
+// the batch locally (currently only shasetsu.jp).
+func fetchCategory(cat Category) (*KagiBatch, []string, error) {
+	switch cat.Source {
+	case "":
+		return FetchBatch(cat.File)
+	case "shasetsu":
+		return FetchShasetsu(time.Now())
+	default:
+		return nil, nil, fmt.Errorf("unknown source %q", cat.Source)
+	}
 }
 
 // untranslatedExclude lists the category files excluded from translation
