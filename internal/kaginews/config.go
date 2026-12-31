@@ -17,6 +17,7 @@ type Category struct {
 // Config mirrors config.json.
 type Config struct {
 	Port        int        `json:"port"`
+	Bind        string     `json:"bind"`         // listen address; "0.0.0.0" exposes the server to the LAN
 	DBPath      string     `json:"db_path"`
 	BasePath    string     `json:"base_path"`    // e.g. "/news" when served under a path prefix
 	OllamaURL   string     `json:"ollama_url"`   // fallback translator: Ollama server URL
@@ -36,6 +37,9 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if cfg.Port == 0 {
 		cfg.Port = 8438
+	}
+	if cfg.Bind == "" {
+		cfg.Bind = "127.0.0.1"
 	}
 	if cfg.DBPath == "" {
 		cfg.DBPath = "kagi-news.db"
