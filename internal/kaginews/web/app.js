@@ -10,6 +10,7 @@ const $list = document.getElementById('list');
 const $detail = document.getElementById('detail');
 const $detailBody = document.getElementById('detail-body');
 const $offline = document.getElementById('offline-banner');
+const $updateBanner = document.getElementById('update-banner');
 const $chaosBtn = document.getElementById('chaos-btn');
 const $chaosOverlay = document.getElementById('chaos-overlay');
 const $chaosPanel = document.getElementById('chaos-panel');
@@ -129,6 +130,13 @@ function onSwMessage(e) {
   const d = e.data || {};
   if (d.type !== 'sw-fresh' && d.type !== 'sw-stale') return;
   const path = d.url ? new URL(d.url).pathname : '';
+  // シェル(index.html・CSS・app.js)の裏更新。内容が変わったときだけ
+  // sw-fresh が届くので、再読み込みを促す。sw-stale はオフライン時の
+  // 静かな失敗なのでバナーは出さない
+  if (!path.startsWith('/api/')) {
+    if (d.type === 'sw-fresh') $updateBanner.hidden = false;
+    return;
+  }
   // 緊張指数は他の表示とは独立。裏更新が取れたときだけ差し替える
   if (path === '/api/chaos') {
     if (d.type === 'sw-fresh') loadChaos();

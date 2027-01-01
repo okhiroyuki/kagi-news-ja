@@ -308,7 +308,6 @@ func TestServerChaosEmptyAndStored(t *testing.T) {
 		`"score":62`,
 		`"description_ja":"キューバへの攻撃が主因。"`,
 		`"translated":true`,
-		`"url":"https://news.kagi.com/world/x"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %s: %s", want, body)

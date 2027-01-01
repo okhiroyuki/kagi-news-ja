@@ -74,13 +74,6 @@ func TestStoreSaveAndReadBackChaos(t *testing.T) {
 	if v.Score != 62 || v.DescriptionJa != "日本語の説明" || !v.Translated {
 		t.Errorf("unexpected view: %+v", v)
 	}
-	// ドライバーの相対パスは絶対 URL に補完される
-	if v.Drivers[0].URL != "https://news.kagi.com/world/x" {
-		t.Errorf("relative driver URL = %q", v.Drivers[0].URL)
-	}
-	if v.Drivers[1].URL != "https://absolute.example/y" {
-		t.Errorf("absolute driver URL = %q", v.Drivers[1].URL)
-	}
 }
 
 func TestStoreNewChaosResetsTranslation(t *testing.T) {

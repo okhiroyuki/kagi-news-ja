@@ -74,7 +74,8 @@ main {
   border-radius: 12px;
   cursor: pointer;
 }
-#list .untranslated { font-size: 11px; color: #b25000; margin-left: 6px; }
+.untranslated { color: #b25000; margin-left: 6px; }
+#list .untranslated { font-size: 11px; }
 #list .src { font-size: 12px; color: var(--muted); }
 
 /* 既読未読。行の右端に丸チェックを置く（Kagi News 本家と同じ配置）。
@@ -143,6 +144,16 @@ main {
   padding: 6px 12px;
 }
 
+/* シェル(index.html・CSS・app.js)の裏更新通知。内容が変わったときだけ
+   Service Worker から sw-fresh が届くので、再読み込みを促す */
+#update-banner {
+  background: #e8f0fe;
+  color: var(--accent);
+  font-size: 13px;
+  text-align: center;
+  padding: 6px 12px;
+}
+
 /* 世界の緊張指数。ヘッダー右上の数字だけのピルをタップすると
    ダイアログを開く。ダイアログ以外の場所（オーバーレイ自体）をタップすると
    閉じる。色はスコアの段階で変える */
@@ -152,7 +163,7 @@ main {
   border-radius: 16px;
   background: var(--card);
   color: var(--text);
-  font-size: 18px;
+  font-size: 16px;
   white-space: nowrap;
 }
 .chaos-btn.low { border-color: #15803d; color: #15803d; }
@@ -178,6 +189,7 @@ main {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
 }
 #chaos-panel .chaos-desc { margin: 0; font-size: 16px; }
+#chaos-panel .untranslated { font-size: 12px; }
 #list li.offline-note {
   border: 1px solid #d2d2d7;
   border-radius: 16px;

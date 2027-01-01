@@ -316,20 +316,15 @@ AND c.attempts < ?`, category, maxTranslateAttempts).Scan(&n)
 	return n, err
 }
 
-// ChaosDriverView is one driver story as served to the UI.
-type ChaosDriverView struct {
-	Title string `json:"title"`
-	URL   string `json:"url"`
-}
-
-// ChaosView is the World Tension Index as served to the UI.
+// ChaosView is the World Tension Index as served to the UI. The raw drivers
+// stay in the DB's drivers column for potential future use, but the UI no
+// longer shows them, so the view does not carry them.
 type ChaosView struct {
-	Score         int               `json:"score"`
-	Description   string            `json:"description"`
-	DescriptionJa string            `json:"description_ja"`
-	Translated    bool              `json:"translated"`
-	LastUpdated   string            `json:"last_updated"`
-	Drivers       []ChaosDriverView `json:"drivers"`
+	Score         int    `json:"score"`
+	Description   string `json:"description"`
+	DescriptionJa string `json:"description_ja"`
+	Translated    bool   `json:"translated"`
+	LastUpdated   string `json:"last_updated"`
 }
 
 // SaveChaos stores the latest tension index. LastUpdated is the freshness
@@ -368,15 +363,6 @@ WHERE excluded.last_updated <> chaos.last_updated`,
 	return n == 1, nil
 }
 
-// absolutizeKagiURL turns the relative driver paths of the chaos payload into
-// absolute links to the original Kagi News pages.
-func absolutizeKagiURL(u string) string {
-	if u == "" || strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-		return u
-	}
-	return "https://news.kagi.com" + u
-}
-
 // LatestChaos returns the stored tension index, or nil when nothing is
 // stored yet.
 func (s *Store) LatestChaos() (*ChaosView, error) {
@@ -395,12 +381,6 @@ FROM chaos WHERE id = 1`)
 	v.DescriptionJa = descJa.String
 	// 空文字の翻訳は失敗として扱う（クラスタと同じ規律）
 	v.Translated = descJa.Valid && strings.TrimSpace(descJa.String) != ""
-	var ds []ChaosDriver
-	if json.Unmarshal([]byte(drivers), &ds) == nil {
-		for _, d := range ds {
-			v.Drivers = append(v.Drivers, ChaosDriverView{Title: d.Title, URL: absolutizeKagiURL(d.URL)})
-		}
-	}
 	return &v, nil
 }
 

@@ -8,7 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 const FIXTURE = `
 <header>
   <h1>kagi-news-ja</h1>
-  <button id="chaos-btn" type="button" hidden aria-expanded="false"></button>
+  <button id="chaos-btn" class="chaos-btn" type="button" hidden aria-expanded="false"></button>
 </header>
 <main>
   <nav id="tabs"></nav>
@@ -21,6 +21,7 @@ const FIXTURE = `
     <div id="detail-body"></div>
   </section>
   <div id="offline-banner" hidden></div>
+  <div id="update-banner" hidden></div>
   <div id="chaos-overlay" hidden>
     <div id="chaos-panel" role="dialog" aria-label="世界の緊張指数の説明"></div>
   </div>
@@ -251,6 +252,27 @@ describe('internal/kaginews/web/app.js', () => {
     expect($('#tabs .active').textContent).toBe('Japan');
   });
 
+  it('シェル更新バナー: 非 API の sw-fresh で表示され API のメッセージでは動かない', async () => {
+    await bootApp();
+    const sw = navigator.serviceWorker;
+    // API の裏更新ではバナーを出さない（オフライン表示の管轄）
+    sw.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'sw-fresh', url: 'https://x.test/api/batch/world.json' },
+      }),
+    );
+    expect($('#update-banner').hidden).toBe(true);
+    // シェル（index.html・CSS・app.js）の裏更新で表示する
+    sw.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'sw-fresh', url: 'https://x.test/static/app.js' },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect($('#update-banner').hidden).toBe(false);
+    });
+  });
+
   it('オフラインバナー: sw-stale で表示され sw-fresh で消える', async () => {
     await bootApp();
     const sw = navigator.serviceWorker;
@@ -374,6 +396,7 @@ describe('世界の緊張指数（chaos）', () => {
       expect(btn.hidden).toBe(false);
     });
     expect(btn.textContent).toBe('緊張指数 62');
+    expect(btn.className).toContain('chaos-btn'); // ピルのスタイル適用に必須
     expect(btn.className).toContain('high'); // 60 以上は赤
 
     // 既定は閉じており、タップで開く
@@ -385,12 +408,14 @@ describe('世界の緊張指数（chaos）', () => {
     expect($('#chaos-panel .chaos-driver')).toBeNull();
     expect($('#chaos-panel a')).toBeNull();
     expect(btn.getAttribute('aria-expanded')).toBe('true');
+    expect(btn.getAttribute('aria-label')).toBe('世界の緊張指数の説明を閉じる');
     expect($('#chaos-panel').getAttribute('role')).toBe('dialog');
 
     // 再タップで閉じる
     btn.click();
     expect($('#chaos-overlay').hidden).toBe(true);
     expect(btn.getAttribute('aria-expanded')).toBe('false');
+    expect(btn.getAttribute('aria-label')).toBe('世界の緊張指数の説明を開く');
   });
 
   it('ダイアログ以外の場所（オーバーレイ自体）をタップすると閉じる', async () => {
@@ -474,6 +499,45 @@ describe('リグレッションの留め金', () => {
     main.dispatchEvent(move);
     await new Promise((r) => setTimeout(r, 0));
     expect($$('#list li')[0].querySelector('div').textContent).toBe('翻訳見出し');
+  });
+
+  it('リグレッションの留め金: ピルは index.html と style.css の契約で成り立つ', () => {
+    // かつて index.html 側に class="chaos-btn" が欠落し、ピルの CSS が
+    // 一度も効かないまま出荷されていた。実ファイルの両端を断言して再発を防ぐ
+    const html = readFileSync('internal/kaginews/web/index.html', 'utf8');
+    const tag = html.match(/<button[^>]*id="chaos-btn"[^>]*>/);
+    expect(tag).toBeTruthy();
+    expect(tag[0]).toMatch(/class="chaos-btn"/);
+    const css = readFileSync('internal/kaginews/web/style.css', 'utf8');
+    expect(css).toMatch(/\.chaos-btn \{/);
+    expect(css).toMatch(/\.chaos-btn\.low/);
+    expect(css).toMatch(/\.chaos-btn\.mid/);
+    expect(css).toMatch(/\.chaos-btn\.high/);
+  });
+
+  it('リグレッションの留め金: ダイアログの説明文は16px、未翻訳印の色は #b25000', () => {
+    const css = readFileSync('internal/kaginews/web/style.css', 'utf8');
+    const desc = css.match(/#chaos-panel \.chaos-desc \{([^}]*)\}/);
+    expect(desc).toBeTruthy();
+    expect(desc[1]).toMatch(/font-size:\s*16px/);
+    const base = css.match(/(^|\n)\.untranslated \{([^}]*)\}/);
+    expect(base).toBeTruthy();
+    expect(base[2]).toMatch(/color:\s*#b25000/);
+    expect(base[2]).toMatch(/margin-left:\s*6px/);
+  });
+
+  it('リグレッションの留め金: index.html の静的参照は SW の SHELL precache と一致する', () => {
+    // ?v= によるキー分裂は廃止済み（no-cache 配信 + CACHE バンプ運用）。
+    // index.html が参照するパスが SHELL の precache キーと再び食い違うと
+    // オフライン直後に CSS 無し画面になるため、文字列一致で固定する
+    const html = readFileSync('internal/kaginews/web/index.html', 'utf8');
+    const sw = readFileSync('internal/kaginews/web/sw.js', 'utf8');
+    expect(html).toMatch(/href="static\/style\.css"/);
+    expect(html).not.toMatch(/style\.css\?v=/);
+    expect(sw).toContain("'static/style.css'");
+    expect(html).toMatch(/src="static\/app\.js"/);
+    expect(sw).toContain("'static/app.js'");
+    expect(sw).toMatch(/const CACHE = 'kagi-news-v\d+'/);
   });
 
   it('既読チェックの色は本家と同じ(未読 #cfcfd1、既読 #7BA3FF+縁取り #427AFC)', () => {

@@ -7,14 +7,15 @@
   <meta name="theme-color" content="#1a1a2e">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/svg+xml" href="static/icon.svg">
-  <link rel="stylesheet" href="static/style.css?v=3">
+  <link rel="stylesheet" href="static/style.css">
 </head>
 <body>
   <header>
     <h1>kagi-news-ja</h1>
-    <button id="chaos-btn" type="button" hidden aria-expanded="false" aria-label="世界の緊張指数の説明を開く"></button>
+    <button id="chaos-btn" class="chaos-btn" type="button" hidden aria-expanded="false" aria-label="世界の緊張指数の説明を開く"></button>
   </header>
   <div id="offline-banner" hidden></div>
+  <div id="update-banner" hidden>更新あり: 再読み込みで最新になります</div>
   <nav id="tabs" aria-label="カテゴリ"></nav>
   <main>
     <ol id="list"></ol>

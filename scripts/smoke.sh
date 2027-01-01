@@ -85,6 +85,14 @@ deployed() {
     echo "ok: /static/$FILE matches $WEBDIR/$FILE"
   done
 
+  # ブラウザが最初に読むルートも比較する（/ → index.html の静的マップの退行を縛る）
+  curl -fsS "$BASE/" > "$TMPBODY"
+  if ! cmp -s "$TMPBODY" "$WEBDIR/index.html"; then
+    echo "smoke(deployed): / differs from $WEBDIR/index.html" >&2
+    exit 1
+  fi
+  echo "ok: / matches $WEBDIR/index.html"
+
   BODY="$(curl -fsS "$BASE/api/categories")"
   case "$BODY" in
   *'"name"'*) echo "ok: /api/categories" ;;

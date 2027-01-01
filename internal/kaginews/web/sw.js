@@ -1,4 +1,4 @@
-const CACHE = 'kagi-news-v9';
+const CACHE = 'kagi-news-v13';
 
 // サーバー（Mac上のlaunchd）が落ちていてもニュースが読めるのが目的。
 // シェルは precache して cache-first、API の GET は network-first で
@@ -33,23 +33,33 @@ async function precacheData() {
   let cats;
   try {
     const res = await fetch('api/categories', { signal: AbortSignal.timeout(4000) });
-    if (!res.ok) return;
+    if (!res.ok) {
+      console.warn('kagi-news precache: categories not ok');
+      return;
+    }
     await caches.open(CACHE).then((c) => c.put('api/categories', res.clone()));
     cats = await res.json();
-  } catch {
+  } catch (e) {
+    console.warn('kagi-news precache: categories failed', e);
     return;
   }
   await Promise.all(cats.map(async (cat) => {
     try {
       const res = await fetch(`api/batch/${encodeURIComponent(cat.file)}`, { signal: AbortSignal.timeout(10000) });
       if (res.ok) await caches.open(CACHE).then((c) => c.put(`api/batch/${encodeURIComponent(cat.file)}`, res));
-    } catch {}
+      else console.warn('kagi-news precache: batch not ok', cat.file);
+    } catch (e) {
+      console.warn('kagi-news precache: batch failed', cat.file, e);
+    }
   }));
   // 世界の緊張指数もオフライン用に取り込む
   try {
     const res = await fetch('api/chaos', { signal: AbortSignal.timeout(4000) });
     if (res.ok) await caches.open(CACHE).then((c) => c.put('api/chaos', res.clone()));
-  } catch {}
+    else console.warn('kagi-news precache: chaos not ok');
+  } catch (e) {
+    console.warn('kagi-news precache: chaos failed', e);
+  }
 }
 
 // キャッシュから応答したことをページに伝えるためのヘッダを足す。
@@ -60,16 +70,27 @@ async function withFromCache(res) {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-// シェルは cache-first。裏で network に当たって新しければキャッシュを更新する
+// シェルは cache-first。裏で network に当たって新しければキャッシュを更新し、
+// 内容が変わったときだけ apiFetch と同じ規律で sw-fresh を送る
 async function shellFetch(e) {
   const cached = await caches.match(e.request);
-  const refresh = fetch(e.request).then((res) => {
-    if (res.ok) {
+  const refresh = (async () => {
+    try {
+      const res = await fetch(e.request);
+      if (!res.ok) return res; // 5xx・404ではキャッシュを温め直さない
       const copy = res.clone();
-      caches.open(CACHE).then((c) => c.put(e.request, copy));
+      const fresh = await res.text();
+      const oldText = cached ? await cached.text() : null;
+      // 初回取得時（cached 無し）は静かにキャッシュへ入れるだけ
+      if (oldText !== null && fresh === oldText) return res;
+      await caches.open(CACHE).then((c) => c.put(e.request, copy));
+      if (oldText !== null) notifyClients({ type: 'sw-fresh', url: e.request.url });
+      return res;
+    } catch {
+      notifyClients({ type: 'sw-stale', url: e.request.url });
+      return null;
     }
-    return res;
-  }).catch(() => null);
+  })();
   if (cached) {
     e.waitUntil(refresh);
     return cached;
