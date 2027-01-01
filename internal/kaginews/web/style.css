@@ -152,7 +152,7 @@ main {
   border-radius: 16px;
   background: var(--card);
   color: var(--text);
-  font-size: 16px;
+  font-size: 18px;
   white-space: nowrap;
 }
 .chaos-btn.low { border-color: #15803d; color: #15803d; }
