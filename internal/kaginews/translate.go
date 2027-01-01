@@ -188,13 +188,17 @@ type ollamaMessage struct {
 
 type ollamaOptions struct {
 	Temperature float64 `json:"temperature"`
-	// NumPredict は生成トークン数の上限。見出しと要約は短文なので十分な
-	// 上限であり、モデルの暴走生成が CPU を食い潰すのを防ぐ
+	// NumPredict は生成トークン数の上限。モデルの暴走生成が CPU を食い
+	// 潰すのを防ぐ安全弁であり、通常の翻訳は必要な分だけ生成して自然に
+	// 停止する。長文の要約（3 段落＋出典マーカー多数）でも JSON が
+	// 完走するよう 1024 にしている
 	NumPredict int `json:"num_predict,omitempty"`
 }
 
-// ollamaNumPredict は 1 リクエストの生成トークン上限。
-const ollamaNumPredict = 512
+// ollamaNumPredict は 1 リクエストの生成トークン上限。短い要約は 600
+// トークン前後で完走するが、3 段落の長文要約は 512 では打ち切られて
+// JSON が壊れるため 1024 にしている
+const ollamaNumPredict = 1024
 
 type ollamaChatResponse struct {
 	Message ollamaMessage `json:"message"`
