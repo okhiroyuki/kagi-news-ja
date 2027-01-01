@@ -177,13 +177,7 @@ main {
   padding: 16px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
 }
-#chaos-panel .chaos-desc { margin: 0 0 8px; font-size: 16px; }
-#chaos-panel .chaos-driver {
-  margin: 0;
-  font-size: 16px;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
+#chaos-panel .chaos-desc { margin: 0; font-size: 16px; }
 #list li.offline-note {
   border: 1px solid #d2d2d7;
   border-radius: 16px;
