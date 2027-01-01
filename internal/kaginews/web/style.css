@@ -147,12 +147,12 @@ main {
    ダイアログを開く。ダイアログ以外の場所（オーバーレイ自体）をタップすると
    閉じる。色はスコアの段階で変える */
 .chaos-btn {
-  padding: 4px 10px;
+  padding: 6px 12px;
   border: 1px solid #d2d2d7;
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--card);
   color: var(--text);
-  font-size: 13px;
+  font-size: 16px;
   white-space: nowrap;
 }
 .chaos-btn.low { border-color: #15803d; color: #15803d; }
