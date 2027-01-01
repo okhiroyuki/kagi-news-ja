@@ -48,13 +48,13 @@ function renderChaosPanel() {
     desc.appendChild(tag);
   }
   $chaosPanel.appendChild(desc);
+  // 要因記事は本家（英語原文）にしか存在しないが、このサイトは
+  // 記事ページを持たないためリンクにはせずタイトルだけ並べる
   for (const d of chaos.drivers || []) {
-    const a = document.createElement('a');
-    a.href = d.url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.textContent = d.title;
-    $chaosPanel.appendChild(a);
+    const p = document.createElement('p');
+    p.className = 'chaos-driver';
+    p.textContent = d.title;
+    $chaosPanel.appendChild(p);
   }
 }
 

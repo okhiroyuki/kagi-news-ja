@@ -381,9 +381,8 @@ describe('世界の緊張指数（chaos）', () => {
     btn.click();
     expect($('#chaos-overlay').hidden).toBe(false);
     expect($('#chaos-panel .chaos-desc').textContent).toBe('主な要因はキューバ軍事施設への米軍攻撃。');
-    const link = $('#chaos-panel a');
-    expect(link.textContent).toBe('U.S. defends Havana strikes');
-    expect(link.getAttribute('href')).toBe('https://news.kagi.com/world/x');
+    const driver = $('#chaos-panel .chaos-driver');
+    expect(driver.textContent).toBe('U.S. defends Havana strikes');
     expect(btn.getAttribute('aria-expanded')).toBe('true');
     expect($('#chaos-panel').getAttribute('role')).toBe('dialog');
 
@@ -405,7 +404,7 @@ describe('世界の緊張指数（chaos）', () => {
     // ダイアログ内のクリックでは閉じない（target がオーバーレイでない）
     $('#chaos-panel').click();
     expect($('#chaos-overlay').hidden).toBe(false);
-    $('#chaos-panel a').click();
+    $('#chaos-panel .chaos-driver').click();
     expect($('#chaos-overlay').hidden).toBe(false);
 
     // オーバーレイ自体のタップ（ダイアログ外）で閉じる
